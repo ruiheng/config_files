@@ -58,9 +58,7 @@ Thumbs.db
 .superpowers/
 .serena/
 
-# my workflow
-delegate-task-*.md
-review-request-*.md
+# Agent workflow temporary/local overrides
 .agent-artifacts/
 tool-profiles.local.toml
 

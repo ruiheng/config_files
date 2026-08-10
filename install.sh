@@ -10,8 +10,6 @@
 #   --force       Backup and replace existing files (be careful!)
 #   --only PARTS  Install only selected comma-separated sections
 #   --skip PARTS  Skip selected comma-separated sections
-#   --ai-skills   Install/update AI skills only
-#   --ai-rules     Install/update global AI authorization rules only
 #   --no-color    Disable colored output
 #   --help        Show this help message
 #
@@ -24,14 +22,11 @@ set -uo pipefail
 
 # Script directory (where this script resides)
 readonly SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
-# shellcheck source=ai-agent/skills/agent-deck-workflow/scripts/waypost-permission-spec.sh
-source "$SCRIPT_DIR/ai-agent/skills/agent-deck-workflow/scripts/waypost-permission-spec.sh"
 readonly CONFIG_FILES_STATE_DIR="${XDG_STATE_HOME:-$HOME/.local/state}/config_files"
 readonly MANAGED_PATHS_FILE="$CONFIG_FILES_STATE_DIR/managed-paths"
 readonly MANAGED_COPIES_DIR="$CONFIG_FILES_STATE_DIR/managed-copies"
 readonly SHARED_INSTALL_ROOT="${XDG_DATA_HOME:-$HOME/.local/share}/config_files"
 readonly SHARED_AI_AGENT_DIR="$SHARED_INSTALL_ROOT/ai-agent"
-readonly SHARED_AGENT_SKILLS_DIR="$HOME/.agents/skills"
 
 # Command line flags
 DRY_RUN=0
@@ -54,21 +49,12 @@ ALL_SKIP=0
 ALL_BACKUP=0
 ALL_REPLACE=0
 
-# Optional integration flags
-AGENT_DECK_AVAILABLE=0
-WAYPOST_CONFIG_SWITCH_READY=0
-AI_RULES_WAYPOST_PREREQUISITES=unknown
-CLAUDE_WAYPOST_CLI_MANIFEST_PERMISSIONS='[]'
-CLAUDE_WAYPOST_CLI_MANIFEST_PRESENT=0
-CLAUDE_WAYPOST_CLI_MANIFEST_TMP=""
-SHARED_AGENT_SKILLS_DIR_READY=0
-CODEX_SKILLS_DIR_READY=0
-CLAUDE_CODE_AVAILABLE=0
-CODEX_CLI_AVAILABLE=0
-CODEX_LEGACY_MCP_CLEANUP_PENDING=0
+# Runtime state
 NODE_NPM_AVAILABLE=0
 RUST_CARGO_PLANNED=0
 SHARED_AI_AGENT_READY=0
+AI_MIGRATION_PREFLIGHT_STATUS=0
+AI_AGENT_CONFIG_READY=0
 ZSH_STACK_READY=0
 CODEX_CLI_COMMAND="codex"
 NVM_VERSION="v0.40.3"
@@ -84,44 +70,6 @@ ZSH_AUTOCOMPLETE_REPO="https://github.com/marlonrichert/zsh-autocomplete.git"
 CLAUDE_CODE_INSTALL_URL="https://claude.ai/install.sh"
 ANTIGRAVITY_INSTALL_URL="https://antigravity.google/cli/install.sh"
 ANTIGRAVITY_INSTALL_SHA256="ee1ea43ce4e9e56356c4ab6dad907ef357ae4bdfcaadb682735909fb57c9c640"
-AGENT_DECK_VERSION="v1.10.10"
-AGENT_DECK_INSTALL_COMMIT="1e879a189afa1d0803485361432ff12c958b6d56"
-AGENT_DECK_INSTALL_URL="https://raw.githubusercontent.com/asheshgoplani/agent-deck/$AGENT_DECK_INSTALL_COMMIT/install.sh"
-AGENT_DECK_INSTALL_SHA256="ea85297639d0c02ec61a89ac80d40f507a0c9096331c28b777c5ac0123001b11"
-# Keep enough MCP time for Waypost operations.
-WAYPOST_MCP_TOOL_TIMEOUT_SEC=660
-WAYPOST_MCP_TOOL_TIMEOUT_MS=660000
-WAYPOST_CLI_RULE_MARKER="# Managed by config_files: Waypost read-only CLI permissions"
-
-WAYPOST_MCP_TOOL_NAMES=(
-    agent_deck_create_session
-    agent_deck_require_session
-    agent_deck_resolve_session
-    waypost_ack
-    waypost_address_inspect
-    waypost_bind
-    waypost_claim_history
-    waypost_debug
-    waypost_defer
-    waypost_fail
-    waypost_forward
-    waypost_group_add_member
-    waypost_group_add_subscriber
-    waypost_group_create
-    waypost_group_members
-    waypost_group_remove_member
-    waypost_group_remove_subscriber
-    waypost_group_subscribers
-    waypost_list
-    waypost_read
-    waypost_recv
-    waypost_release
-    waypost_send
-    waypost_status
-    waypost_undefer
-    waypost_wait
-)
-
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -141,12 +89,6 @@ normalize_install_component() {
         dotfiles)
             printf '%s\n' "home"
             ;;
-        skills|ai_skills)
-            printf '%s\n' "ai-skills"
-            ;;
-        rules|ai_rules|agent_rules|agent-rules|waypost-rules|waypost_rules|waypost_cli_rules|waypost-cli-rules)
-            printf '%s\n' "ai-rules"
-            ;;
         *)
             printf '%s\n' "$1"
             ;;
@@ -155,7 +97,7 @@ normalize_install_component() {
 
 is_valid_install_component() {
     case "$1" in
-        all|home|xdg|bin|ai|ai-skills|ai-rules|serena)
+        all|home|xdg|bin|ai|serena)
             return 0
             ;;
         *)
@@ -176,7 +118,7 @@ add_install_component() {
     component="$(normalize_install_component "$1")"
     if [[ -z "$component" ]] || ! is_valid_install_component "$component"; then
         echo "Unknown install component: $1"
-        echo "Valid components: all, home, xdg, bin, ai, ai-skills, ai-rules, serena"
+        echo "Valid components: all, home, xdg, bin, ai, serena"
         exit 1
     fi
 
@@ -222,7 +164,7 @@ add_skipped_component() {
     if [[ -z "$component" ]] || ! is_valid_install_component "$component" \
         || [[ "$component" == "all" ]]; then
         echo "Unknown skip component: $1"
-        echo "Valid components to skip: home, xdg, bin, ai, ai-skills, ai-rules, serena"
+        echo "Valid components to skip: home, xdg, bin, ai, serena"
         exit 1
     fi
 
@@ -280,16 +222,6 @@ component_is_skipped() {
         fi
     done
 
-    # AI skills require the AI configuration snapshot, so skipping AI also
-    # skips its skills even when ai-skills was not named explicitly.
-    if [[ "$component" == "ai-skills" ]]; then
-        for skipped_component in ${SKIPPED_COMPONENTS[@]+"${SKIPPED_COMPONENTS[@]}"}; do
-            if [[ "$skipped_component" == "ai" ]]; then
-                return 0
-            fi
-        done
-    fi
-
     return 1
 }
 
@@ -339,10 +271,6 @@ should_install_ai_agent_config() {
     component_is_selected "ai"
 }
 
-should_install_ai_skills() {
-    component_is_selected "ai-skills"
-}
-
 parse_args() {
     INSTALL_ALL=1
     ONLY_ALL_REQUESTED=0
@@ -350,6 +278,8 @@ parse_args() {
     SKIPPED_COMPONENTS=()
     SKIP_COMPONENTS_REQUESTED=0
     REQUIRED_SUBMODULE_PATHS=()
+    AI_MIGRATION_PREFLIGHT_STATUS=0
+    AI_AGENT_CONFIG_READY=0
 
     while [[ $# -gt 0 ]]; do
         case "$1" in
@@ -389,14 +319,6 @@ parse_args() {
                 add_skipped_components "${1#--skip=}"
                 shift
                 ;;
-            --ai-skills)
-                add_install_component "ai-skills"
-                shift
-                ;;
-            --ai-rules|--agent-rules|--waypost-rules)
-                add_install_component "ai-rules"
-                shift
-                ;;
             --no-color)
                 USE_COLOR=0
                 RED='' GREEN='' YELLOW='' BLUE='' NC=''
@@ -426,24 +348,20 @@ Options:
   --force           Backup and replace existing files (be careful!)
   --interactive, -i Prompt when target exists (asks: skip/backup/replace/all)
   --only PARTS      Install only selected comma-separated sections (repeatable)
-                    Sections: home, xdg, bin, ai, ai-skills, ai-rules, serena, all
+                    Sections: home, xdg, bin, ai, serena, all
   --skip PARTS      Skip selected comma-separated sections (repeatable)
-                    Sections: home, xdg, bin, ai, ai-skills, ai-rules, serena
-  --ai-skills       Alias for --only ai-skills
-  --ai-rules        Alias for --only ai-rules
+                    Sections: home, xdg, bin, ai, serena
   --no-color        Disable colored output
   --help, -h        Show this help message
 
 Partial selections skip unrelated tool/CLI bootstrap, OS setup, and Neovim
 checks. "home" and "xdg" initialize their required Git submodules first and
 continue if that fails, skipping only their submodule-backed configs. "ai"
-installs $XDG_CONFIG_HOME/ai-agent (or $HOME/.config/ai-agent) plus AI skills;
-"ai-skills" only updates the shared AI snapshot and per-agent skill links.
-"ai-rules" updates installer-managed authorization rules for Codex, Claude
-Code, Gemini CLI, and Antigravity without registering MCP servers or installing
-skills.
+installs $XDG_CONFIG_HOME/ai-agent (or $HOME/.config/ai-agent) and the shared
+agent instructions used by supported clients. Install skills and their runtime
+separately.
 --skip keeps the full-install bootstrap but omits the named sections; it
-cannot be combined with --only. Skipping "ai" also skips "ai-skills".
+cannot be combined with --only.
 
 Examples:
   ./install.sh                  # Standard installation
@@ -452,8 +370,6 @@ Examples:
   ./install.sh --interactive    # Prompt for each conflict
   ./install.sh --only home,xdg  # Install selected config sections
   ./install.sh --skip xdg,serena # Full install except selected sections
-  ./install.sh --ai-skills      # Install/update AI skills only
-  ./install.sh --ai-rules       # Install global AI authorization rules only
 EOF
 }
 
@@ -1865,12 +1781,146 @@ install_copy() {
     return 0
 }
 
+symlink_points_into_any() {
+    local link_path="$1"
+    local target
+    local root
+    local canonical_root
+
+    [[ -L "$link_path" ]] || return 1
+    target="$(resolve_symlink_target_path "$link_path")" || return 1
+    target="$(canonicalize_path_allow_missing "$target")" || return 1
+    shift
+    for root in "$@"; do
+        canonical_root="$(canonicalize_path_allow_missing "$root")" || continue
+        if path_is_within "$target" "$canonical_root"; then
+            return 0
+        fi
+    done
+    return 1
+}
+
+symlink_points_into_legacy_ai_catalog() {
+    local link_path="$1"
+    local target
+
+    [[ -L "$link_path" ]] || return 1
+    target="$(resolve_symlink_target_path "$link_path")" || return 1
+    target="$(canonicalize_path_allow_missing "$target")" || return 1
+    case "$target" in
+        */ai-agent/skills|*/ai-agent/skills/* \
+        |*/ai-agent/codex/rules|*/ai-agent/codex/rules/* \
+        |*/ai-agent/.codex/rules|*/ai-agent/.codex/rules/* \
+        |*/ai-agent/gemini/policies|*/ai-agent/gemini/policies/* \
+        |*/ai-agent/.gemini/policies|*/ai-agent/.gemini/policies/*)
+            return 0
+            ;;
+    esac
+    return 1
+}
+
+legacy_ai_skill_links_exist_without_node() {
+    local catalog_skills="$SCRIPT_DIR/ai-agent/skills"
+    local shared_skills="$SHARED_AI_AGENT_DIR/skills"
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+    local root
+    local link_path
+    local -a roots=(
+        "$HOME/.agents/skills"
+        "$HOME/.claude/skills"
+        "$HOME/.codex/skills"
+        "$HOME/.gemini/skills"
+        "$HOME/.gemini/antigravity-cli/skills"
+        "$HOME/.kiro/skills"
+        "$HOME/.config/opencode/skills"
+        "$config_dir/opencode/skills"
+    )
+
+    for root in ${roots[@]+"${roots[@]}"}; do
+        if symlink_points_into_any "$root" "$shared_skills" "$catalog_skills" \
+            || symlink_points_into_legacy_ai_catalog "$root"; then
+            return 0
+        fi
+        if [[ -d "$root" && ! -L "$root" ]]; then
+            for link_path in "$root"/*; do
+                if symlink_points_into_any "$link_path" "$shared_skills" "$catalog_skills" \
+                    || symlink_points_into_legacy_ai_catalog "$link_path"; then
+                    return 0
+                fi
+            done
+        fi
+    done
+    return 1
+}
+
+legacy_ai_other_state_exists_without_node() {
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
+    local old_profile="$config_dir/ai-agent/config/tool-profiles.local.toml"
+    local link_path
+    local -a links=(
+        "$HOME/.local/bin/agent-deck-workflow-init-permissions"
+        "$HOME/.local/bin/adwf-send-and-wake"
+        "$HOME/.codex/rules/agent-deck-workflow.rules"
+        "$HOME/.gemini/policies/agent-deck-workflow.toml"
+    )
+
+    for link_path in ${links[@]+"${links[@]}"}; do
+        if symlink_points_into_any \
+            "$link_path" \
+            "$SHARED_AI_AGENT_DIR" \
+            "$SCRIPT_DIR/ai-agent" \
+            "$SHARED_INSTALL_ROOT/ai-rules-preserved" \
+            || symlink_points_into_legacy_ai_catalog "$link_path"; then
+            return 0
+        fi
+    done
+
+    if [[ -e "$old_profile" || -L "$old_profile" ]]; then
+        return 0
+    fi
+    return 1
+}
+
+ensure_ai_migration_ready() {
+    local migrator="$SCRIPT_DIR/scripts/migrate-ai-workflow-to-agentgear.mjs"
+
+    case "$AI_MIGRATION_PREFLIGHT_STATUS" in
+        1) return 0 ;;
+        2) return 1 ;;
+    esac
+
+    if command -v node &>/dev/null; then
+        if node "$migrator" --check; then
+            AI_MIGRATION_PREFLIGHT_STATUS=1
+            return 0
+        fi
+        AI_MIGRATION_PREFLIGHT_STATUS=2
+        log_error "Refusing AI config updates before legacy workflow migration"
+        log_info "Run: node $migrator --dry-run"
+        log_info "Run: node $migrator"
+        return 1
+    fi
+
+    if legacy_ai_skill_links_exist_without_node \
+        || legacy_ai_other_state_exists_without_node; then
+        AI_MIGRATION_PREFLIGHT_STATUS=2
+        log_error "Legacy AI workflow state requires migration, but Node.js is unavailable"
+        log_info "Install Node.js, then run:"
+        log_info "  node $migrator --dry-run"
+        log_info "  node $migrator"
+        return 1
+    fi
+
+    AI_MIGRATION_PREFLIGHT_STATUS=1
+    return 0
+}
+
 install_shared_ai_agent_snapshot() {
     local dst="$SHARED_AI_AGENT_DIR"
 
     SHARED_AI_AGENT_READY=0
+    ensure_ai_migration_ready || return 1
     log_info "Installing shared agent assets..."
-    freeze_legacy_ai_rule_links || return 1
     if ! install_copy "ai-agent" "$dst"; then
         return 1
     fi
@@ -1879,79 +1929,9 @@ install_shared_ai_agent_snapshot() {
     return 0
 }
 
-# Legacy installers linked authorization policy directly into the mutable
-# shared AI snapshot. Freeze only those exact links before refreshing that
-# snapshot, so selecting ai/ai-skills cannot silently change authorizations.
-# The frozen copy is adopted into normal managed-copy state and is later
-# updated only by the ai-rules component.
-freeze_legacy_ai_rule_link() {
-    local rule_file="$1"
-    local tmp_file
-
-    shift
-    [[ -L "$rule_file" ]] || return 0
-    symlink_points_to_any "$rule_file" "$@" || return 0
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        if [[ -f "$rule_file" ]]; then
-            log_dry "Would freeze legacy AI authorization link: $rule_file"
-        else
-            log_dry "Would remove dangling legacy AI authorization link: $rule_file"
-        fi
-        return 0
-    fi
-
-    # A dangling installer-owned link has no active policy to preserve. Remove
-    # the link before its target is recreated by the incoming shared snapshot.
-    if [[ ! -f "$rule_file" ]]; then
-        rm -f "$rule_file" || {
-            log_error "Failed to remove dangling legacy AI authorization link: $rule_file"
-            return 1
-        }
-        log_info "Removed dangling legacy AI authorization link: $rule_file"
-        return 0
-    fi
-
-    tmp_file="$(mktemp "$(dirname "$rule_file")/.ai-rules-freeze.XXXXXX")" || {
-        log_error "Failed to stage legacy AI authorization policy: $rule_file"
-        return 1
-    }
-    if ! cp -pL "$rule_file" "$tmp_file" || ! mv "$tmp_file" "$rule_file"; then
-        rm -f "$tmp_file"
-        log_error "Failed to freeze legacy AI authorization link: $rule_file"
-        return 1
-    fi
-
-    # Preserve the exact active bytes as the merge base. This avoids treating
-    # a frozen legacy policy as user-owned on the next ai-rules update.
-    if ! record_managed_copy_snapshot "$rule_file" "$rule_file" \
-        || ! record_managed_path "$rule_file"; then
-        log_error "Failed to adopt frozen AI authorization policy: $rule_file"
-        return 1
-    fi
-
-    log_info "Froze legacy AI authorization link: $rule_file"
-    return 0
-}
-
-freeze_legacy_ai_rule_links() {
-    local legacy_gemini_preserved_policy
-
-    legacy_gemini_preserved_policy="$SHARED_INSTALL_ROOT/ai-rules-preserved/gemini/policies/agent-deck-workflow.toml"
-
-    freeze_legacy_ai_rule_link \
-        "$HOME/.codex/rules/agent-deck-workflow.rules" \
-        "$SHARED_AI_AGENT_DIR/codex/rules/agent-deck-workflow.rules" \
-        "$SHARED_AI_AGENT_DIR/.codex/rules/agent-deck-workflow.rules" \
-        "$SCRIPT_DIR/ai-agent/codex/rules/agent-deck-workflow.rules" \
-        "$SCRIPT_DIR/ai-agent/.codex/rules/agent-deck-workflow.rules" || return 1
-    freeze_legacy_ai_rule_link \
-        "$HOME/.gemini/policies/agent-deck-workflow.toml" \
-        "$SHARED_AI_AGENT_DIR/gemini/policies/agent-deck-workflow.toml" \
-        "$SHARED_AI_AGENT_DIR/.gemini/policies/agent-deck-workflow.toml" \
-        "$SCRIPT_DIR/ai-agent/gemini/policies/agent-deck-workflow.toml" \
-        "$SCRIPT_DIR/ai-agent/.gemini/policies/agent-deck-workflow.toml" \
-        "$legacy_gemini_preserved_policy"
+install_ai_shared_assets() {
+    SHARED_AI_AGENT_READY=0
+    run_best_effort "Shared AI agent snapshot" install_shared_ai_agent_snapshot
 }
 
 link_path() {
@@ -2301,7 +2281,6 @@ install_required_tools() {
         fzf
         git
         tmux
-        lsof
         jq
         sqlite3
         yq
@@ -3392,47 +3371,6 @@ install_zsh_stack() {
     return 0
 }
 
-install_agent_browser() {
-    log_info "Checking agent-browser..."
-
-    if command -v agent-browser &>/dev/null; then
-        log_ok "Found agent-browser; leaving the existing installation unchanged"
-        return 0
-    fi
-
-    if ! ensure_required_command "npm"; then
-        log_error "agent-browser requires npm"
-        return 1
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        npm_global_run install agent-browser || return 1
-        log_dry "Would run: agent-browser install"
-        return 0
-    fi
-
-    if ! npm_global_run install agent-browser; then
-        log_error "Failed to install agent-browser with npm"
-        return 1
-    fi
-    hash -r
-
-    if ! command -v agent-browser &>/dev/null; then
-        log_error "agent-browser is unavailable after npm install"
-        return 1
-    fi
-    log_ok "Installed agent-browser"
-
-    log_info "Running: agent-browser install"
-    if agent-browser install; then
-        log_ok "agent-browser Chromium setup complete"
-        return 0
-    fi
-
-    log_error "Failed to install agent-browser Chromium bundle"
-    return 1
-}
-
 install_ast_grep() {
     log_info "Checking ast-grep..."
 
@@ -3461,57 +3399,6 @@ install_ast_grep() {
     fi
 
     log_error "Command still unavailable after install: ast-grep"
-    return 1
-}
-
-install_ast_grep_skill() {
-    # skills uses the shared directory as Codex's global canonical path.
-    local shared_skills_dir="$SHARED_AGENT_SKILLS_DIR"
-    local shared_skill_file="$shared_skills_dir/ast-grep/SKILL.md"
-    local -a skill_cmd=(
-        npx --yes skills add https://github.com/ast-grep/agent-skill
-        --global --agent codex --yes
-    )
-
-    log_info "Checking ast-grep skill..."
-
-    if [[ $CODEX_SKILLS_DIR_READY -ne 1 ]]; then
-        log_warn "Skipping ast-grep skill install; Codex skills directory was not prepared"
-        return 0
-    fi
-
-    if [[ -f "$shared_skill_file" ]]; then
-        log_ok "Found ast-grep skill"
-        return 0
-    fi
-
-    if ! prepare_skills_target_dir "Shared agent" "$shared_skills_dir"; then
-        log_warn "Skipping ast-grep skill install; shared agent skills directory was not prepared"
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would run: ${skill_cmd[*]}"
-        return 0
-    fi
-
-    if ! command -v npx &>/dev/null; then
-        log_error "ast-grep skill requires npx (provided by npm)"
-        return 1
-    fi
-
-    log_info "Running: ${skill_cmd[*]}"
-    if ! "${skill_cmd[@]}"; then
-        log_error "Failed to install ast-grep skill"
-        return 1
-    fi
-
-    if [[ -f "$shared_skill_file" ]]; then
-        log_ok "Installed ast-grep skill"
-        return 0
-    fi
-
-    log_error "Skill still unavailable after install: ast-grep"
     return 1
 }
 
@@ -4027,1898 +3914,6 @@ install_codegraph() {
     return 1
 }
 
-ensure_toml_string_key() {
-    local file="$1"
-    local section="$2"
-    local key="$3"
-    local value="$4"
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would ensure [$section] $key in: $file"
-        return 0
-    fi
-
-    mkdir -p "$(dirname "$file")" || {
-        log_error "Failed to create config directory for: $file"
-        return 1
-    }
-    touch "$file" || {
-        log_error "Failed to create config file: $file"
-        return 1
-    }
-
-    TOML_SECTION="$section" TOML_KEY="$key" TOML_VALUE="$value" perl -0pi -e '
-        my $section = $ENV{TOML_SECTION};
-        my $key = $ENV{TOML_KEY};
-        my $value = $ENV{TOML_VALUE};
-
-        my $section_re = quotemeta($section);
-        my $key_re = quotemeta($key);
-        $value =~ s/\\/\\\\/g;
-        $value =~ s/"/\\"/g;
-        my $entry = "$key = \"$value\"";
-
-        my @lines = split /\n/, $_, -1;
-        pop @lines if @lines && $lines[-1] eq "";
-
-        my @out = ();
-        my $in_section = 0;
-        my $found_section = 0;
-        my $found_key = 0;
-
-        for my $line (@lines) {
-          if ($line =~ /^\s*\[$section_re\]\s*$/) {
-            $in_section = 1;
-            $found_section = 1;
-            push @out, $line;
-            next;
-          }
-
-          if ($in_section && $line =~ /^\s*\[/) {
-            push @out, $entry unless $found_key;
-            $in_section = 0;
-          }
-
-          if ($in_section && $line =~ /^\s*$key_re\s*=/) {
-            push @out, $entry;
-            $found_key = 1;
-            next;
-          }
-
-          push @out, $line;
-        }
-
-        if ($found_section && $in_section && !$found_key) {
-          push @out, $entry;
-        }
-
-        if (!$found_section) {
-          push @out, "" if @out && $out[-1] ne "";
-          push @out, "[$section]", $entry;
-        }
-
-        $_ = join("\n", @out);
-        $_ .= "\n";
-    ' "$file" || {
-        log_error "Failed to update TOML config: $file"
-        return 1
-    }
-
-    log_ok "Ensured [$section] $key in: $file"
-    return 0
-}
-
-ensure_toml_literal_key() {
-    local file="$1"
-    local section="$2"
-    local key="$3"
-    local value="$4"
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would ensure [$section] $key in: $file"
-        return 0
-    fi
-
-    mkdir -p "$(dirname "$file")" || {
-        log_error "Failed to create config directory for: $file"
-        return 1
-    }
-    touch "$file" || {
-        log_error "Failed to create config file: $file"
-        return 1
-    }
-
-    TOML_SECTION="$section" TOML_KEY="$key" TOML_VALUE="$value" perl -0pi -e '
-        my $section = $ENV{TOML_SECTION};
-        my $key = $ENV{TOML_KEY};
-        my $value = $ENV{TOML_VALUE};
-
-        my $section_re = quotemeta($section);
-        my $key_re = quotemeta($key);
-        my $entry = "$key = $value";
-
-        my @lines = split /\n/, $_, -1;
-        pop @lines if @lines && $lines[-1] eq "";
-
-        my @out = ();
-        my $in_section = 0;
-        my $found_section = 0;
-        my $found_key = 0;
-
-        for my $line (@lines) {
-          if ($line =~ /^\s*\[$section_re\]\s*$/) {
-            $in_section = 1;
-            $found_section = 1;
-            push @out, $line;
-            next;
-          }
-
-          if ($in_section && $line =~ /^\s*\[/) {
-            push @out, $entry unless $found_key;
-            $in_section = 0;
-          }
-
-          if ($in_section && $line =~ /^\s*$key_re\s*=/) {
-            push @out, $entry;
-            $found_key = 1;
-            next;
-          }
-
-          push @out, $line;
-        }
-
-        if ($found_section && $in_section && !$found_key) {
-          push @out, $entry;
-        }
-
-        if (!$found_section) {
-          push @out, "" if @out && $out[-1] ne "";
-          push @out, "[$section]", $entry;
-        }
-
-        $_ = join("\n", @out);
-        $_ .= "\n";
-    ' "$file" || {
-        log_error "Failed to update TOML config: $file"
-        return 1
-    }
-
-    log_ok "Ensured [$section] $key in: $file"
-    return 0
-}
-
-waypost_find_git_project_root() {
-    local directory="$1"
-
-    # Keep the project boundary when Git itself is unavailable: a normal
-    # checkout has a .git directory and a linked worktree has a .git file.
-    # Do not treat an arbitrary cwd (notably $HOME) as a project merely
-    # because the installer was launched there.
-    while :; do
-        if [[ -d "$directory/.git" || -f "$directory/.git" ]]; then
-            printf '%s\n' "$directory"
-            return 0
-        fi
-        [[ "$directory" == "/" ]] && return 1
-        directory="$(dirname "$directory")"
-    done
-}
-
-waypost_global_rejected_roots() {
-    local project_root=""
-    local working_dir=""
-
-    # Never authorize a binary sourced from this mutable checkout. Also reject
-    # the actual root of another checkout: its PATH may put a project-local
-    # executable ahead of the installed Waypost command. Do not invoke `git`
-    # from that same PATH to discover the boundary; a project-controlled git
-    # wrapper or GIT_DIR could report an unrelated root.
-    working_dir="$(pwd -P)" || working_dir="$PWD"
-    printf '%s\0' "$SCRIPT_DIR"
-    project_root="$(waypost_find_git_project_root "$working_dir" 2>/dev/null || true)"
-    [[ -n "$project_root" ]] && printf '%s\0' "$project_root"
-}
-
-resolve_trusted_waypost_command() {
-    local rejected_root
-    local -a rejected_roots=()
-
-    while IFS= read -r -d '' rejected_root; do
-        rejected_roots+=("$rejected_root")
-    done < <(waypost_global_rejected_roots)
-
-    if ! waypost_rule_resolve_cli "${rejected_roots[@]}"; then
-        log_error "Cannot use Waypost for installer-managed authorization: $WAYPOST_RULE_RESOLVE_ERROR"
-        return 1
-    fi
-
-    return 0
-}
-
-ensure_waypost_mcp_command() {
-    log_info "Checking built-in waypost MCP command..."
-
-    if ! resolve_trusted_waypost_command; then
-        log_info "Install Waypost outside the current project, then rerun the installer"
-        return 1
-    fi
-
-    if ! "$WAYPOST_RULE_COMMAND" mcp --help >/dev/null 2>&1; then
-        log_error "Installed Waypost does not expose the built-in MCP server"
-        log_info "Update Waypost so 'waypost mcp' is supported, then rerun the installer"
-        return 1
-    fi
-
-    log_ok "Found built-in Waypost MCP server: $WAYPOST_RULE_COMMAND mcp"
-    return 0
-}
-
-ensure_waypost_cli_command() {
-    log_info "Checking Waypost CLI for read-only permissions..."
-
-    if ! waypost_rule_state_dir >/dev/null; then
-        log_error "Waypost state directory must be absolute: ${WAYPOST_STATE_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/ai-agent/waypost}"
-        return 1
-    fi
-
-    if ! resolve_trusted_waypost_command; then
-        log_info "Install Waypost outside the current project, then rerun the installer"
-        return 1
-    fi
-
-    if ! waypost_rule_validate_capabilities "$WAYPOST_RULE_COMMAND"; then
-        log_error "Installed Waypost does not support state-scoped read/list commands"
-        log_info "Update Waypost so 'waypost --state-dir PATH read|list' is supported, then rerun the installer"
-        return 1
-    fi
-
-    log_ok "Found Waypost CLI for read-only permissions: $WAYPOST_RULE_COMMAND"
-    return 0
-}
-
-ensure_ai_rules_renderer_dependencies() {
-    local dependency
-
-    for dependency in jq perl; do
-        if ! command -v "$dependency" &>/dev/null; then
-            log_error "Missing required command for AI authorization rules: $dependency"
-            log_info "Install $dependency, then rerun the installer"
-            return 1
-        fi
-    done
-
-    return 0
-}
-
-ensure_waypost_authorization_prerequisites() {
-    ensure_ai_rules_renderer_dependencies \
-        && load_claude_waypost_cli_manifest \
-        && ensure_waypost_mcp_command \
-        && ensure_waypost_cli_command
-}
-
-prepare_ai_rules_waypost_prerequisites() {
-    if ! component_is_selected "ai-rules"; then
-        return 0
-    fi
-
-    if ensure_waypost_authorization_prerequisites; then
-        AI_RULES_WAYPOST_PREREQUISITES=ready
-    else
-        AI_RULES_WAYPOST_PREREQUISITES=failed
-        log_warn "AI authorization prerequisites failed; existing authorization rules will be preserved"
-    fi
-
-    return 0
-}
-
-prepare_waypost_config_switch() {
-    local state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-    local legacy_state_dir="$state_home/ai-agent/mailbox"
-
-    WAYPOST_CONFIG_SWITCH_READY=0
-
-    if ! ensure_waypost_mcp_command; then
-        log_warn "Skipping Waypost-dependent config changes"
-        return 1
-    fi
-
-    if [[ -e "$legacy_state_dir" ]] || [[ -L "$legacy_state_dir" ]]; then
-        log_error "Legacy Waypost state requires explicit migration: $legacy_state_dir"
-        log_info "Run 'waypost migrate' manually, verify the result, then rerun this installer"
-        log_warn "Preserving legacy state and skipping Waypost-dependent config changes"
-        return 1
-    fi
-
-    WAYPOST_CONFIG_SWITCH_READY=1
-    return 0
-}
-
-waypost_config_switch_is_ready() {
-    local client_name="$1"
-
-    if [[ $WAYPOST_CONFIG_SWITCH_READY -eq 1 ]]; then
-        return 0
-    fi
-
-    log_warn "Skipping $client_name Waypost MCP switch; preparation did not complete"
-    return 1
-}
-
-waypost_mcp_permissions_json() {
-    local prefix="$1"
-    local suffix="$2"
-
-    printf '%s\n' "${WAYPOST_MCP_TOOL_NAMES[@]}" \
-        | jq -Rsc --arg prefix "$prefix" --arg suffix "$suffix" '
-            split("\n")
-            | map(select(length > 0) | ($prefix + . + $suffix))
-        '
-}
-
-waypost_cli_commands() {
-    if [[ -z "$WAYPOST_RULE_COMMAND" ]]; then
-        log_error "Waypost CLI rules were requested before trusted command validation"
-        return 1
-    fi
-
-    waypost_rule_command_forms "$WAYPOST_RULE_COMMAND"
-}
-
-waypost_cli_state_dirs() {
-    waypost_rule_state_dirs
-}
-
-waypost_cli_readonly_prefixes_json() {
-    local waypost_path
-    local state_dir
-
-    local waypost_action
-    local prefixes_json='[]'
-
-    if [[ -z "$WAYPOST_RULE_COMMAND" ]]; then
-        log_error "Waypost CLI rules were requested before trusted command validation"
-        return 1
-    fi
-
-    while IFS= read -r -d '' waypost_path; do
-        while IFS= read -r -d '' state_dir; do
-            for waypost_action in read list; do
-                prefixes_json="$(jq -cn \
-                    --argjson prefixes "$prefixes_json" \
-                    --arg waypost_path "$waypost_path" \
-                    --arg state_dir "$state_dir" \
-                    --arg waypost_action "$waypost_action" \
-                    '$prefixes + [[$waypost_path, "--state-dir", $state_dir, $waypost_action]] | unique')" \
-                    || return 1
-            done
-        done < <(waypost_cli_state_dirs)
-    done < <(waypost_cli_commands)
-
-    printf '%s\n' "$prefixes_json"
-}
-
-write_generated_waypost_cli_file() {
-    local dst="$1"
-    local content="$2"
-    local client_name="$3"
-    local current_content=""
-    local action
-    local tmp_file
-
-    if [[ -e "$dst" || -L "$dst" ]]; then
-        if [[ -f "$dst" && ! -L "$dst" ]] \
-            && [[ "$(head -n 1 "$dst")" == "$WAYPOST_CLI_RULE_MARKER" ]]; then
-            current_content="$(<"$dst")"
-            if [[ "$current_content" == "$content" ]]; then
-                log_warn "Already generated $client_name Waypost CLI permissions: $dst"
-                skipped=$((skipped + 1))
-                return 0
-            fi
-        elif [[ $FORCE -eq 1 ]]; then
-            backup_item "$dst" || return 1
-        elif [[ $INTERACTIVE -eq 1 ]]; then
-            prompt_user "$dst"
-            action=$?
-            case "$action" in
-                0)
-                    skipped=$((skipped + 1))
-                    return 0
-                    ;;
-                1)
-                    backup_item "$dst" || return 1
-                    ;;
-                2)
-                    if [[ $DRY_RUN -eq 1 ]]; then
-                        log_dry "Would remove existing path: $dst"
-                    else
-                        remove_installed_path "$dst"
-                    fi
-                    ;;
-                3)
-                    log_info "Installation cancelled by user"
-                    exit 0
-                    ;;
-            esac
-        else
-            log_warn "User-managed Waypost CLI permissions exist: $dst"
-            skipped=$((skipped + 1))
-            return 0
-        fi
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would generate $client_name Waypost CLI permissions: $dst"
-        copied=$((copied + 1))
-        return 0
-    fi
-
-    ensure_parent_directory "$dst" || {
-        failed=$((failed + 1))
-        return 1
-    }
-
-    tmp_file="$(mktemp "${TMPDIR:-/tmp}/waypost-cli-permissions.XXXXXX")" || {
-        log_error "Failed to create temporary $client_name Waypost permissions file"
-        failed=$((failed + 1))
-        return 1
-    }
-
-    if ! printf '%s\n' "$content" > "$tmp_file" || ! mv "$tmp_file" "$dst"; then
-        rm -f "$tmp_file"
-        log_error "Failed to write $client_name Waypost CLI permissions: $dst"
-        failed=$((failed + 1))
-        return 1
-    fi
-
-    log_ok "Generated $client_name Waypost CLI permissions: $dst"
-    copied=$((copied + 1))
-    return 0
-}
-
-waypost_codex_cli_rules() {
-    waypost_cli_readonly_prefixes_json | jq -r --arg marker "$WAYPOST_CLI_RULE_MARKER" '
-        $marker + "\n\n" + (
-            map(
-                "prefix_rule(\n"
-                + "    pattern = [" + (map(@json) | join(", ")) + "],\n"
-                + "    decision = \"allow\",\n"
-                + ")"
-            ) | join("\n\n")
-        )
-    '
-}
-
-install_codex_waypost_cli_permissions() {
-    local rules_file="$HOME/.codex/rules/waypost-readonly.rules"
-    local rules_content
-
-    ensure_waypost_cli_command || return 1
-    rules_content="$(waypost_codex_cli_rules)" || {
-        log_error "Failed to build Codex Waypost CLI permissions"
-        return 1
-    }
-
-    write_generated_waypost_cli_file "$rules_file" "$rules_content" "Codex"
-}
-
-waypost_claude_cli_permissions_json() {
-    local rules_json
-
-    rules_json="$(waypost_claude_cli_rule_records_json)" || return 1
-    waypost_rule_claude_cli_permissions_from_rule_records_json "$rules_json"
-}
-
-waypost_claude_cli_rule_records_json() {
-    local state_dir
-    local waypost_command
-    local waypost_action
-    local wildcard
-    local rule_json
-    local rules_json='[]'
-
-    while IFS= read -r -d '' waypost_command; do
-        while IFS= read -r -d '' state_dir; do
-            for waypost_action in read list; do
-                for wildcard in false true; do
-                    rule_json="$(waypost_rule_claude_cli_rule_json \
-                        "$waypost_command" "$state_dir" "$waypost_action" "$wildcard")" || return 1
-                    rules_json="$(jq -cn \
-                        --argjson rules "$rules_json" \
-                        --argjson rule "$rule_json" \
-                        '$rules + [$rule] | unique')" || return 1
-                done
-            done
-        done < <(waypost_cli_state_dirs)
-    done < <(waypost_cli_commands)
-
-    printf '%s\n' "$rules_json"
-}
-
-waypost_gemini_cli_policy() {
-    waypost_cli_readonly_prefixes_json | jq -r --arg marker "$WAYPOST_CLI_RULE_MARKER" '
-        $marker + "\n\n" + (
-            to_entries
-            | map(
-                .key as $index
-                | .value as $prefix
-                | "[[rule]]\n"
-                  + "name = \"allow_waypost_cli_" + $prefix[-1] + "_" + (($index + 1) | tostring) + "\"\n"
-                  + "enabled = true\n"
-                  + "decision = \"allow\"\n"
-                  + "toolName = \"run_shell_command\"\n"
-                  + "commandPrefix = [" + ($prefix | map(@json) | join(", ")) + "]\n"
-                  + "priority = 950\n"
-                  + "modes = [\"default\", \"autoEdit\", \"yolo\"]"
-            ) | join("\n\n")
-        )
-    '
-}
-
-install_gemini_waypost_cli_permissions() {
-    local policy_file="$HOME/.gemini/policies/waypost-readonly.toml"
-    local policy_content
-
-    ensure_waypost_cli_command || return 1
-    policy_content="$(waypost_gemini_cli_policy)" || {
-        log_error "Failed to build Gemini Waypost CLI permissions"
-        return 1
-    }
-
-    write_generated_waypost_cli_file "$policy_file" "$policy_content" "Gemini"
-}
-
-install_waypost_cli_rules() {
-    local status=0
-    local prerequisites_checked=0
-
-    if (($# > 0)); then
-        prerequisites_checked="$1"
-    fi
-
-    if [[ $prerequisites_checked -ne 1 ]] && ! ensure_waypost_cli_command; then
-        log_warn "Skipping Waypost CLI permission rules"
-        return 1
-    fi
-
-    log_info "Installing read-only Waypost CLI permission rules..."
-    install_codex_waypost_cli_permissions || status=1
-    ensure_claude_waypost_cli_permissions || status=1
-    install_gemini_waypost_cli_permissions || status=1
-
-    return "$status"
-}
-
-install_agent_deck_workflow_rules() {
-    local status=0
-
-    log_info "Installing Agent Deck authorization rules..."
-    # Authorization assets have their own ownership boundary. Do not link
-    # them into the shared skill snapshot: ai/ai-skills must never update a
-    # live authorization policy when ai-rules was not selected.
-    install_copy \
-        "ai-agent/codex/rules/agent-deck-workflow.rules" \
-        "$HOME/.codex/rules/agent-deck-workflow.rules" \
-        0 \
-        "$SHARED_AI_AGENT_DIR/codex/rules/agent-deck-workflow.rules" \
-        "$SHARED_AI_AGENT_DIR/.codex/rules/agent-deck-workflow.rules" \
-        "$SCRIPT_DIR/ai-agent/.codex/rules/agent-deck-workflow.rules" || status=1
-    install_copy \
-        "ai-agent/gemini/policies/agent-deck-workflow.toml" \
-        "$HOME/.gemini/policies/agent-deck-workflow.toml" \
-        0 \
-        "$SHARED_AI_AGENT_DIR/gemini/policies/agent-deck-workflow.toml" \
-        "$SHARED_AI_AGENT_DIR/.gemini/policies/agent-deck-workflow.toml" \
-        "$SCRIPT_DIR/ai-agent/.gemini/policies/agent-deck-workflow.toml" \
-        "$SHARED_INSTALL_ROOT/ai-rules-preserved/gemini/policies/agent-deck-workflow.toml" || status=1
-
-    return "$status"
-}
-
-ensure_top_level_mcp_stdio_server() {
-    local tool_name="$1"
-    local config_file="$2"
-    local server_name="$3"
-    local command_name="$4"
-    local args_json="$5"
-    local tmp_file
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would ensure $tool_name MCP config in: $config_file"
-        return 0
-    fi
-
-    mkdir -p "$(dirname "$config_file")"
-
-    tmp_file="$(mktemp "${TMPDIR:-/tmp}/mcp-config.XXXXXX")" || {
-        log_error "Failed to create temporary file for $tool_name MCP config"
-        return 1
-    }
-
-    if [[ -s "$config_file" ]]; then
-        if ! MCP_SERVER_NAME="$server_name" MCP_COMMAND="$command_name" MCP_ARGS_JSON="$args_json" jq '
-            .mcpServers = ((.mcpServers // {})
-                | del(.workflow_mailbox, .agent_mailbox, ."agent-mailbox", ."adwf-mailbox")
-                | .[$ENV.MCP_SERVER_NAME] = ((.[$ENV.MCP_SERVER_NAME] // {})
-                    | . + {
-                        "command": $ENV.MCP_COMMAND,
-                        "args": ($ENV.MCP_ARGS_JSON | fromjson)
-                    }
-                    | del(.env)))
-        ' "$config_file" > "$tmp_file"; then
-            rm -f "$tmp_file"
-            log_error "Failed to update $tool_name MCP config: $config_file"
-            return 1
-        fi
-    elif ! MCP_SERVER_NAME="$server_name" MCP_COMMAND="$command_name" MCP_ARGS_JSON="$args_json" jq -n '
-        {
-            "mcpServers": {
-                ($ENV.MCP_SERVER_NAME): {
-                    "command": $ENV.MCP_COMMAND,
-                    "args": ($ENV.MCP_ARGS_JSON | fromjson)
-                }
-            }
-        }
-    ' > "$tmp_file"; then
-        rm -f "$tmp_file"
-        log_error "Failed to create $tool_name MCP config: $config_file"
-        return 1
-    fi
-
-    if mv "$tmp_file" "$config_file"; then
-        log_ok "Ensured $tool_name MCP config: $server_name"
-        return 0
-    fi
-
-    rm -f "$tmp_file"
-    log_error "Failed to write $tool_name MCP config: $config_file"
-    return 1
-}
-
-ensure_regular_or_absent_settings_file() {
-    local settings_name="$1"
-    local settings_file="$2"
-
-    if [[ -L "$settings_file" || ( -e "$settings_file" && ! -f "$settings_file" ) ]]; then
-        log_error "Refusing symlinked or non-file $settings_name: $settings_file"
-        return 1
-    fi
-
-    return 0
-}
-
-rewrite_gemini_waypost_config() {
-    local gemini_config="$HOME/.gemini/settings.json"
-    local tmp_file
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would rewrite Gemini MCP config in: $gemini_config"
-        return 0
-    fi
-
-    ensure_regular_or_absent_settings_file "Gemini settings path" "$gemini_config" || return 1
-    mkdir -p "$(dirname "$gemini_config")" || {
-        log_error "Failed to create Gemini settings directory"
-        return 1
-    }
-
-    tmp_file="$(mktemp "$(dirname "$gemini_config")/.gemini-mcp-config.XXXXXX")" || {
-        log_error "Failed to create temporary file for Gemini MCP config"
-        return 1
-    }
-
-    if [[ -f "$gemini_config" ]]; then
-        if ! jq '
-            .general = ((.general // {})
-                | .enableAutoUpdate = false)
-            | .mcpServers as $mcpServers
-            | .mcpServers = (($mcpServers // {})
-                | del(.workflow_mailbox, .agent_mailbox, ."agent-mailbox", ."adwf-mailbox")
-                | ."waypost" = ((($mcpServers // {})["waypost"] // {})
-                  | . + {
-                    "command": "waypost",
-                    "args": ["mcp"],
-                    "env": {
-                      "TMUX": "$TMUX",
-                      "AGENTDECK_INSTANCE_ID": "$AGENTDECK_INSTANCE_ID",
-                      "GEMINI_CLI": "$GEMINI_CLI"
-                    }
-                  }))
-        ' "$gemini_config" > "$tmp_file"; then
-            rm -f "$tmp_file"
-            log_error "Failed to rewrite Gemini MCP config: $gemini_config"
-            return 1
-        fi
-    elif ! jq -n '
-        {
-          "general": {
-            "enableAutoUpdate": false
-          },
-          "mcpServers": {
-            "waypost": {
-              "command": "waypost",
-              "args": ["mcp"],
-              "env": {
-                "TMUX": "$TMUX",
-                "AGENTDECK_INSTANCE_ID": "$AGENTDECK_INSTANCE_ID",
-                "GEMINI_CLI": "$GEMINI_CLI"
-              }
-            }
-          }
-        }
-    ' > "$tmp_file"; then
-        rm -f "$tmp_file"
-        log_error "Failed to rewrite Gemini MCP config: $gemini_config"
-        return 1
-    fi
-
-    if ! ensure_regular_or_absent_settings_file "Gemini settings path" "$gemini_config"; then
-        rm -f "$tmp_file"
-        return 1
-    fi
-    if waypost_rule_replace_file "$tmp_file" "$gemini_config"; then
-        log_ok "Rewrote Gemini MCP config: waypost"
-        return 0
-    fi
-
-    rm -f "$tmp_file"
-    log_error "Failed to write Gemini MCP config: $gemini_config"
-    return 1
-}
-
-ensure_gemini_permanent_tool_approval() {
-    local gemini_config="$HOME/.gemini/settings.json"
-    local tmp_file
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would enable Gemini permanent tool approval in: $gemini_config"
-        return 0
-    fi
-
-    ensure_regular_or_absent_settings_file "Gemini settings path" "$gemini_config" || return 1
-    mkdir -p "$(dirname "$gemini_config")" || {
-        log_error "Failed to create Gemini settings directory"
-        return 1
-    }
-
-    tmp_file="$(mktemp "$(dirname "$gemini_config")/.gemini-permissions.XXXXXX")" || {
-        log_error "Failed to create temporary file for Gemini authorization settings"
-        return 1
-    }
-
-    if [[ -e "$gemini_config" ]]; then
-        if ! jq '
-            .security = ((.security // {})
-                | .enablePermanentToolApproval = true
-                | .disableAlwaysAllow = false)
-        ' "$gemini_config" > "$tmp_file"; then
-            rm -f "$tmp_file"
-            log_error "Failed to update Gemini authorization settings: $gemini_config"
-            return 1
-        fi
-    elif ! jq -n '
-        {
-          "security": {
-            "enablePermanentToolApproval": true,
-            "disableAlwaysAllow": false
-          }
-        }
-    ' > "$tmp_file"; then
-        rm -f "$tmp_file"
-        log_error "Failed to create Gemini authorization settings: $gemini_config"
-        return 1
-    fi
-
-    if ! ensure_regular_or_absent_settings_file "Gemini settings path" "$gemini_config"; then
-        rm -f "$tmp_file"
-        return 1
-    fi
-    if waypost_rule_replace_file "$tmp_file" "$gemini_config"; then
-        log_ok "Enabled Gemini permanent tool approval"
-        return 0
-    fi
-
-    rm -f "$tmp_file"
-    log_error "Failed to write Gemini authorization settings: $gemini_config"
-    return 1
-}
-
-remove_gemini_stale_waypost_mcps() {
-    local legacy_server
-    local -a legacy_servers=(workflow_mailbox agent_mailbox agent-mailbox adwf-mailbox)
-
-    if ! command -v gemini &>/dev/null; then
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        for legacy_server in "${legacy_servers[@]}"; do
-            log_dry "Would run: gemini mcp remove $legacy_server"
-        done
-        return 0
-    fi
-
-    for legacy_server in "${legacy_servers[@]}"; do
-        gemini mcp remove "$legacy_server" >/dev/null 2>&1 || true
-    done
-}
-
-install_gemini_waypost_mcp() {
-    rewrite_gemini_waypost_config || return 1
-    remove_gemini_stale_waypost_mcps
-}
-
-json_waypost_mcp_uses_builtin_command() {
-    local config_file="$1"
-
-    [[ -f "$config_file" ]] || return 1
-    jq -e '
-        (.mcpServers.waypost? // null) as $server
-        | ($server | type == "object")
-          and ($server.command == "waypost")
-          and (($server.args | type == "array") and ($server.args[0] == "mcp"))
-    ' \
-        "$config_file" >/dev/null 2>&1
-}
-
-rewrite_antigravity_waypost_config() {
-    local antigravity_mcp_config="$HOME/.gemini/config/mcp_config.json"
-    local antigravity_settings="$HOME/.gemini/antigravity-cli/settings.json"
-    local tmp_file
-    local settings_input="$antigravity_settings"
-    local settings_input_tmp=""
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        ensure_top_level_mcp_stdio_server "Antigravity" "$antigravity_mcp_config" "waypost" "waypost" '["mcp"]' || return 1
-        if [[ ! -s "$antigravity_settings" ]]; then
-            log_dry "Would create Antigravity settings file and remove stale MCP servers in: $antigravity_settings"
-        else
-            log_dry "Would remove stale Antigravity MCP servers in: $antigravity_settings"
-        fi
-        return 0
-    fi
-
-    ensure_regular_or_absent_settings_file "Antigravity settings path" "$antigravity_settings" || return 1
-    ensure_top_level_mcp_stdio_server "Antigravity" "$antigravity_mcp_config" "waypost" "waypost" '["mcp"]' || return 1
-    mkdir -p "$(dirname "$antigravity_settings")" || {
-        log_error "Failed to create Antigravity settings directory"
-        return 1
-    }
-    if [[ ! -s "$antigravity_settings" ]]; then
-        settings_input_tmp="$(mktemp "$(dirname "$antigravity_settings")/.antigravity-settings-input.XXXXXX")" || {
-            log_error "Failed to stage Antigravity settings input"
-            return 1
-        }
-        if ! printf '{}\n' > "$settings_input_tmp"; then
-            rm -f "$settings_input_tmp"
-            log_error "Failed to render Antigravity settings input"
-            return 1
-        fi
-        settings_input="$settings_input_tmp"
-    fi
-
-    tmp_file="$(mktemp "$(dirname "$antigravity_settings")/.antigravity-settings.XXXXXX")" || {
-        rm -f "$settings_input_tmp"
-        log_error "Failed to create temporary file for Antigravity settings cleanup"
-        return 1
-    }
-
-    if ! jq '
-            if (.mcpServers | type) == "object" then
-                .mcpServers |= del(.workflow_mailbox, .agent_mailbox, ."agent-mailbox", .adwf_mailbox, ."adwf-mailbox")
-                | if (.mcpServers == {}) then del(.mcpServers) else . end
-            else
-                .
-            end
-        ' "$settings_input" > "$tmp_file"; then
-        rm -f "$tmp_file"
-        rm -f "$settings_input_tmp"
-        log_error "Failed to remove stale Antigravity MCP servers: $antigravity_settings"
-        return 1
-    fi
-    rm -f "$settings_input_tmp"
-
-    if ! ensure_regular_or_absent_settings_file "Antigravity settings path" "$antigravity_settings"; then
-        rm -f "$tmp_file"
-        return 1
-    fi
-    if ! waypost_rule_replace_file "$tmp_file" "$antigravity_settings"; then
-        rm -f "$tmp_file"
-        log_error "Failed to write Antigravity MCP settings: $antigravity_settings"
-        return 1
-    fi
-
-    log_ok "Rewrote Antigravity MCP config: waypost"
-    return 0
-}
-
-antigravity_waypost_mcp_uses_builtin_command() {
-    json_waypost_mcp_uses_builtin_command "$HOME/.gemini/config/mcp_config.json" \
-        || json_waypost_mcp_uses_builtin_command "$HOME/.gemini/antigravity-cli/settings.json"
-}
-
-ensure_antigravity_waypost_permissions() {
-    local antigravity_settings="$HOME/.gemini/antigravity-cli/settings.json"
-    local antigravity_permissions_json
-    local migrate_legacy=0
-    local tmp_file
-    local settings_input="$antigravity_settings"
-    local settings_input_tmp=""
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would migrate Antigravity Waypost MCP permissions in: $antigravity_settings"
-        return 0
-    fi
-
-    ensure_regular_or_absent_settings_file "Antigravity settings path" "$antigravity_settings" || return 1
-    antigravity_permissions_json="$(waypost_mcp_permissions_json 'mcp(waypost/' ')')" || {
-        log_error "Failed to build Antigravity Waypost MCP permissions"
-        return 1
-    }
-
-    if antigravity_waypost_mcp_uses_builtin_command; then
-        migrate_legacy=1
-    fi
-
-    mkdir -p "$(dirname "$antigravity_settings")" || {
-        log_error "Failed to create Antigravity settings directory"
-        return 1
-    }
-    if [[ ! -s "$antigravity_settings" ]]; then
-        settings_input_tmp="$(mktemp "$(dirname "$antigravity_settings")/.antigravity-permissions-input.XXXXXX")" || {
-            log_error "Failed to stage Antigravity settings input"
-            return 1
-        }
-        if ! printf '{}\n' > "$settings_input_tmp"; then
-            rm -f "$settings_input_tmp"
-            log_error "Failed to render Antigravity settings input"
-            return 1
-        fi
-        settings_input="$settings_input_tmp"
-    fi
-
-    tmp_file="$(mktemp "$(dirname "$antigravity_settings")/.antigravity-permissions.XXXXXX")" || {
-        rm -f "$settings_input_tmp"
-        log_error "Failed to create temporary file for Antigravity permissions"
-        return 1
-    }
-
-    if ! jq --argjson perms "$antigravity_permissions_json" \
-        --argjson migrate_legacy "$migrate_legacy" '
-        def migrate_permission:
-            if type == "string" then
-                sub("^mcp\\((workflow_mailbox|agent_mailbox|agent-mailbox|adwf_mailbox|adwf-mailbox)/"; "mcp(waypost/")
-                | sub("^mcp\\(waypost/mailbox_"; "mcp(waypost/waypost_")
-            else
-                .
-            end;
-        .permissions.allow = (
-            (.permissions.allow // [])
-            | if $migrate_legacy == 1 then map(migrate_permission) else . end
-            | . + $perms
-            | unique
-        )
-    ' "$settings_input" > "$tmp_file"; then
-        rm -f "$tmp_file"
-        rm -f "$settings_input_tmp"
-        log_error "Failed to migrate Antigravity MCP permissions: $antigravity_settings"
-        return 1
-    fi
-    rm -f "$settings_input_tmp"
-
-    if ! ensure_regular_or_absent_settings_file "Antigravity settings path" "$antigravity_settings"; then
-        rm -f "$tmp_file"
-        return 1
-    fi
-    if ! waypost_rule_replace_file "$tmp_file" "$antigravity_settings"; then
-        rm -f "$tmp_file"
-        log_error "Failed to write Antigravity MCP permissions: $antigravity_settings"
-        return 1
-    fi
-
-    if [[ $migrate_legacy -eq 1 ]]; then
-        log_ok "Migrated Antigravity Waypost MCP permissions"
-    else
-        log_ok "Updated Antigravity Waypost MCP permissions (legacy approvals retained)"
-    fi
-    return 0
-}
-
-install_antigravity_waypost_mcp() {
-    rewrite_antigravity_waypost_config || return 1
-}
-
-install_kiro_waypost_mcp() {
-    ensure_top_level_mcp_stdio_server "Kiro CLI" "$HOME/.kiro/settings/mcp.json" "waypost" "waypost" '["mcp"]'
-}
-
-codex_waypost_mcp_uses_builtin_command() {
-    local codex_config="$HOME/.codex/config.toml"
-
-    [[ -f "$codex_config" ]] || return 1
-    perl -0ne '
-        my @lines = split /\n/, $_, -1;
-        my $in_waypost_section = 0;
-        my $has_command = 0;
-        my $has_args = 0;
-
-        for my $line (@lines) {
-            if ($line =~ /^\s*\[/) {
-                last if $in_waypost_section;
-                $in_waypost_section =
-                    $line =~ /^\s*\[\s*mcp_servers\.(?:"waypost"|waypost)\s*\]\s*(?:\#.*)?$/;
-                next;
-            }
-            next unless $in_waypost_section;
-            $has_command = 1
-                if $line =~ /^\s*command\s*=\s*"waypost"\s*(?:\#.*)?$/;
-            $has_args = 1
-                if $line =~ /^\s*args\s*=\s*\[\s*"mcp"(?:\s*,[^\]]*)?\]\s*(?:\#.*)?$/;
-        }
-
-        exit($in_waypost_section && $has_command && $has_args ? 0 : 1);
-    ' "$codex_config"
-}
-
-migrate_codex_legacy_waypost_tool_permissions() {
-    local codex_config="$HOME/.codex/config.toml"
-
-    if [[ ! -f "$codex_config" ]]; then
-        return 0
-    fi
-
-    if ! perl -0ne '
-        exit(/\[mcp_servers\.("?(?:workflow_mailbox|agent_mailbox|agent-mailbox|adwf_mailbox|adwf-mailbox)"?)\.tools\./m ? 0 : 1);
-    ' "$codex_config"; then
-        return 0
-    fi
-
-    if ! codex_waypost_mcp_uses_builtin_command; then
-        log_warn "Retaining Codex legacy MCP tool approvals; a built-in Waypost MCP is not configured"
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would migrate Codex MCP tool approvals to waypost in: $codex_config"
-        return 0
-    fi
-
-    if ! perl -0pi -e '
-        my @lines = split /\n/, $_, -1;
-        my $legacy_server = qr/(?:"(?:workflow_mailbox|agent_mailbox|agent-mailbox|adwf_mailbox|adwf-mailbox)"|(?:workflow_mailbox|agent_mailbox|agent-mailbox|adwf_mailbox|adwf-mailbox))/;
-        my %waypost_tools;
-
-        for my $line (@lines) {
-          if ($line =~ /^\[mcp_servers\.waypost\.tools\.(?:"?([A-Za-z0-9_-]+)"?)\]\s*(?:\#.*)?$/) {
-            $waypost_tools{$1} = 1;
-          }
-        }
-
-        my @out;
-        my $skip_section = 0;
-        for my $line (@lines) {
-          if ($line =~ /^\[/) {
-            $skip_section = 0;
-            if ($line =~ /^\[mcp_servers\.$legacy_server\.tools\.(?:"?([A-Za-z0-9_-]+)"?)\](\s*(?:\#.*)?)$/) {
-              my $target_tool = $1;
-              my $trailing_comment = $2;
-              $target_tool =~ s/^mailbox_/waypost_/;
-              if ($waypost_tools{$target_tool}) {
-                $skip_section = 1;
-                next;
-              }
-              $waypost_tools{$target_tool} = 1;
-              $line = "[mcp_servers.waypost.tools.$target_tool]$trailing_comment";
-            }
-          }
-          push @out, $line unless $skip_section;
-        }
-
-        $_ = join "\n", @out;
-    ' "$codex_config"; then
-        log_error "Failed to migrate Codex MCP tool approvals: $codex_config"
-        return 1
-    fi
-
-    log_ok "Migrated Codex MCP tool approvals to waypost"
-    return 0
-}
-
-remove_codex_legacy_waypost_mcps() {
-    local legacy_server
-    local -a legacy_servers=(workflow_mailbox agent_mailbox agent-mailbox adwf-mailbox)
-
-    if ! command -v "$CODEX_CLI_COMMAND" &>/dev/null && [[ $CODEX_CLI_AVAILABLE -ne 1 ]]; then
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        for legacy_server in "${legacy_servers[@]}"; do
-            log_dry "Would run: $CODEX_CLI_COMMAND mcp remove $legacy_server"
-        done
-        return 0
-    fi
-
-    for legacy_server in "${legacy_servers[@]}"; do
-        "$CODEX_CLI_COMMAND" mcp remove "$legacy_server" >/dev/null 2>&1 || true
-    done
-}
-
-codex_waypost_uses_builtin_command() {
-    local mcp_config
-
-    mcp_config="$("$CODEX_CLI_COMMAND" mcp get waypost 2>/dev/null)" || return 1
-    [[ "$mcp_config" == *"command: waypost"* ]] && [[ "$mcp_config" == *"args: mcp"* ]]
-}
-
-install_codex_waypost_mcp() {
-    CODEX_LEGACY_MCP_CLEANUP_PENDING=0
-
-    if ! command -v "$CODEX_CLI_COMMAND" &>/dev/null && [[ $CODEX_CLI_AVAILABLE -ne 1 ]]; then
-        log_warn "Skipping Codex MCP install ($CODEX_CLI_COMMAND not found)"
-        return 0
-    fi
-
-    if codex_waypost_uses_builtin_command; then
-        log_ok "Codex MCP already configured: waypost"
-    else
-        if "$CODEX_CLI_COMMAND" mcp get waypost >/dev/null 2>&1; then
-            if [[ $DRY_RUN -eq 1 ]]; then
-                log_dry "Would run: $CODEX_CLI_COMMAND mcp remove waypost"
-            else
-                "$CODEX_CLI_COMMAND" mcp remove waypost >/dev/null 2>&1 || true
-            fi
-        fi
-
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would run: $CODEX_CLI_COMMAND mcp add waypost -- waypost mcp"
-        elif ! "$CODEX_CLI_COMMAND" mcp add waypost -- waypost mcp; then
-            log_error "Failed to configure Codex MCP: waypost"
-            return 1
-        fi
-
-        if [[ $DRY_RUN -ne 1 ]]; then
-            log_ok "Configured Codex MCP: waypost"
-        fi
-    fi
-
-    local codex_config="$HOME/.codex/config.toml"
-    if [[ ! -f "$codex_config" ]]; then
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would create Codex config: $codex_config"
-            return 0
-        fi
-        log_error "Missing Codex config: $codex_config"
-        return 1
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would ensure TMUX, AGENTDECK_INSTANCE_ID, CODEX_SESSION_ID passthrough and Waypost tool timeout in: $codex_config"
-        return 0
-    fi
-
-    if WAYPOST_MCP_TOOL_TIMEOUT_SEC="$WAYPOST_MCP_TOOL_TIMEOUT_SEC" perl -0pi -e '
-        my $tool_timeout_sec = $ENV{WAYPOST_MCP_TOOL_TIMEOUT_SEC};
-        my $env_vars_line = q{env_vars = [ "TMUX", "AGENTDECK_INSTANCE_ID", "CODEX_SESSION_ID" ]};
-        my $tool_timeout_line = "tool_timeout_sec = $tool_timeout_sec";
-        my @lines = split /\n/, $_, -1;
-        my @out = ();
-        my $found = 0;
-        my $in_section = 0;
-        my $inserted = 0;
-
-        for my $line (@lines) {
-          if ($line =~ /^\[mcp_servers\.waypost\]$/) {
-            $found = 1;
-            $in_section = 1;
-            $inserted = 0;
-            push @out, $line;
-            next;
-          }
-
-          if ($in_section && $line =~ /^\[/) {
-            push @out, $tool_timeout_line unless $inserted;
-            push @out, $env_vars_line unless $inserted;
-            $inserted = 1;
-            $in_section = 0;
-          }
-
-          next if $in_section && $line =~ /^\s*(env_vars|tool_timeout_sec)\s*=/;
-          push @out, $line;
-        }
-
-        if ($in_section && !$inserted) {
-          push @out, $tool_timeout_line;
-          push @out, $env_vars_line;
-        }
-
-        die "waypost section not found\n" unless $found;
-
-        $_ = join("\n", @out);
-        $_ .= "\n" unless $_ =~ /\n\z/;
-    ' "$codex_config" && WAYPOST_MCP_TOOL_TIMEOUT_SEC="$WAYPOST_MCP_TOOL_TIMEOUT_SEC" perl -0ne '
-        my $tool_timeout_sec = quotemeta $ENV{WAYPOST_MCP_TOOL_TIMEOUT_SEC};
-        exit(
-          /\[mcp_servers\.waypost\][\s\S]*?^env_vars\s*=\s*\[\s*"TMUX"\s*,\s*"AGENTDECK_INSTANCE_ID"\s*,\s*"CODEX_SESSION_ID"\s*\]/m
-          && /\[mcp_servers\.waypost\][\s\S]*?^tool_timeout_sec\s*=\s*$tool_timeout_sec\s*$/m
-            ? 0
-            : 1
-        );
-    ' "$codex_config"; then
-        # Tool approvals belong to ai-rules. Keep legacy MCP sections intact
-        # until that component has migrated their tool tables successfully.
-        CODEX_LEGACY_MCP_CLEANUP_PENDING=1
-        log_ok "Ensured Codex MCP env passthrough and Waypost tool timeout: waypost"
-        return 0
-    fi
-
-    log_error "Failed to update Codex MCP env passthrough and Waypost tool timeout"
-    return 1
-}
-
-claude_waypost_mcp_uses_builtin_command() {
-    json_waypost_mcp_uses_builtin_command "$HOME/.claude.json"
-}
-
-claude_waypost_cli_manifest_path() {
-    printf '%s\n' "$CONFIG_FILES_STATE_DIR/ai-rules/claude-waypost-cli.json"
-}
-
-# Claude settings have no rule IDs. Persist structured CLI argv plus the exact
-# rendered entries so future state-dir/path updates remove only installer-owned
-# rules without reparsing shell syntax.
-load_claude_waypost_cli_manifest() {
-    local manifest_path
-    local manifest_permissions
-
-    CLAUDE_WAYPOST_CLI_MANIFEST_PERMISSIONS='[]'
-    CLAUDE_WAYPOST_CLI_MANIFEST_PRESENT=0
-    manifest_path="$(claude_waypost_cli_manifest_path)"
-
-    if [[ ! -e "$manifest_path" && ! -L "$manifest_path" ]]; then
-        return 0
-    fi
-    if [[ ! -f "$manifest_path" || -L "$manifest_path" ]]; then
-        log_error "Refusing invalid Claude Waypost ownership manifest: $manifest_path"
-        return 1
-    fi
-
-    manifest_permissions="$(waypost_rule_claude_cli_manifest_permissions_json "$manifest_path")" || {
-        log_error "Refusing malformed Claude Waypost ownership manifest: $manifest_path"
-        return 1
-    }
-
-    CLAUDE_WAYPOST_CLI_MANIFEST_PERMISSIONS="$manifest_permissions"
-    CLAUDE_WAYPOST_CLI_MANIFEST_PRESENT=1
-    return 0
-}
-
-stage_claude_waypost_cli_manifest() {
-    local permissions_json="$1"
-    local rules_json="$2"
-    local manifest_path
-
-    CLAUDE_WAYPOST_CLI_MANIFEST_TMP=""
-    manifest_path="$(claude_waypost_cli_manifest_path)"
-    ensure_parent_directory "$manifest_path" || return 1
-
-    CLAUDE_WAYPOST_CLI_MANIFEST_TMP="$(mktemp "$(dirname "$manifest_path")/.claude-waypost-cli.XXXXXX")" || {
-        log_error "Failed to stage Claude Waypost ownership manifest"
-        return 1
-    }
-    if ! jq -n \
-        --argjson permissions "$permissions_json" \
-        --argjson rules "$rules_json" \
-        '{version: 2, permissions: $permissions, rules: $rules}' \
-        > "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP"; then
-        rm -f "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP"
-        CLAUDE_WAYPOST_CLI_MANIFEST_TMP=""
-        log_error "Failed to render Claude Waypost ownership manifest"
-        return 1
-    fi
-
-    return 0
-}
-
-commit_claude_waypost_cli_manifest() {
-    local manifest_path
-
-    [[ -n "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP" ]] || return 0
-    manifest_path="$(claude_waypost_cli_manifest_path)"
-    if waypost_rule_replace_file "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP" "$manifest_path"; then
-        CLAUDE_WAYPOST_CLI_MANIFEST_TMP=""
-        return 0
-    fi
-
-    rm -f "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP"
-    CLAUDE_WAYPOST_CLI_MANIFEST_TMP=""
-    log_error "Failed to write Claude Waypost ownership manifest: $manifest_path"
-    return 1
-}
-
-discard_claude_waypost_cli_manifest() {
-    if [[ -n "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP" ]]; then
-        rm -f "$CLAUDE_WAYPOST_CLI_MANIFEST_TMP"
-        CLAUDE_WAYPOST_CLI_MANIFEST_TMP=""
-    fi
-}
-
-ensure_claude_waypost_permissions() {
-    local include_mcp="${1:-1}"
-    local include_cli="${2:-1}"
-    local claude_settings="$HOME/.claude/settings.json"
-    local claude_mcp_permissions_json='[]'
-    local claude_cli_permissions_json='[]'
-    local claude_cli_rule_records_json='[]'
-    local migrate_mcp=0
-    local migrate_legacy_cli=0
-    local tmp_file
-    local settings_input="$claude_settings"
-    local settings_input_tmp=""
-    local settings_backup=""
-    local settings_existed=0
-
-    case "$include_mcp:$include_cli" in
-        0:1|1:0|1:1) ;;
-        *)
-            log_error "Invalid Claude Waypost permission scope"
-            return 1
-            ;;
-    esac
-
-    if [[ $include_mcp -eq 1 ]]; then
-        claude_mcp_permissions_json="$(waypost_mcp_permissions_json 'mcp__waypost__' '')" || {
-            log_error "Failed to build Claude Waypost MCP permissions"
-            return 1
-        }
-        if claude_waypost_mcp_uses_builtin_command; then
-            migrate_mcp=1
-        fi
-    fi
-
-    if [[ $include_cli -eq 1 ]]; then
-        load_claude_waypost_cli_manifest || return 1
-        if [[ $CLAUDE_WAYPOST_CLI_MANIFEST_PRESENT -eq 0 ]]; then
-            migrate_legacy_cli=1
-        fi
-        claude_cli_rule_records_json="$(waypost_claude_cli_rule_records_json)" || {
-            log_error "Failed to build Claude Waypost CLI ownership records"
-            return 1
-        }
-        claude_cli_permissions_json="$(waypost_rule_claude_cli_permissions_from_rule_records_json \
-            "$claude_cli_rule_records_json")" || {
-            log_error "Failed to build Claude Waypost CLI permissions"
-            return 1
-        }
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        if [[ $include_mcp -eq 1 && $include_cli -eq 1 ]]; then
-            log_dry "Would update Claude Waypost MCP and CLI permissions in: $claude_settings"
-        elif [[ $include_mcp -eq 1 ]]; then
-            log_dry "Would update Claude Waypost MCP permissions in: $claude_settings"
-        else
-            log_dry "Would update Claude Waypost CLI permissions in: $claude_settings"
-        fi
-        return 0
-    fi
-
-    if [[ -L "$claude_settings" || ( -e "$claude_settings" && ! -f "$claude_settings" ) ]]; then
-        log_error "Refusing symlinked or non-file Claude settings path: $claude_settings"
-        return 1
-    fi
-
-    mkdir -p "$(dirname "$claude_settings")" || {
-        log_error "Failed to create Claude settings directory"
-        return 1
-    }
-
-    if [[ $include_cli -eq 1 && -e "$claude_settings" ]]; then
-        settings_existed=1
-        settings_backup="$(mktemp "$(dirname "$claude_settings")/.claude-settings-rollback.XXXXXX")" || {
-            log_error "Failed to stage Claude settings rollback"
-            return 1
-        }
-        if ! cp -p "$claude_settings" "$settings_backup"; then
-            rm -f "$settings_backup"
-            log_error "Failed to stage Claude settings rollback"
-            return 1
-        fi
-    fi
-
-    if [[ $include_cli -eq 1 ]]; then
-        stage_claude_waypost_cli_manifest \
-            "$claude_cli_permissions_json" "$claude_cli_rule_records_json" || {
-                rm -f "$settings_backup"
-                return 1
-            }
-    fi
-
-    if [[ ! -s "$claude_settings" ]]; then
-        settings_input_tmp="$(mktemp "$(dirname "$claude_settings")/.claude-settings-input.XXXXXX")" || {
-            discard_claude_waypost_cli_manifest
-            rm -f "$settings_backup"
-            log_error "Failed to stage Claude settings input"
-            return 1
-        }
-        if ! printf '{}\n' > "$settings_input_tmp"; then
-            rm -f "$settings_input_tmp"
-            discard_claude_waypost_cli_manifest
-            rm -f "$settings_backup"
-            log_error "Failed to render Claude settings input"
-            return 1
-        fi
-        settings_input="$settings_input_tmp"
-    fi
-
-    tmp_file="$(mktemp "$(dirname "$claude_settings")/.claude-settings.XXXXXX")" || {
-        discard_claude_waypost_cli_manifest
-        rm -f "$settings_input_tmp"
-        rm -f "$settings_backup"
-        log_error "Failed to create temporary file for Claude settings"
-        return 1
-    }
-
-    if ! jq --argjson mcp_perms "$claude_mcp_permissions_json" \
-        --argjson cli_perms "$claude_cli_permissions_json" \
-        --argjson prior_cli_perms "$CLAUDE_WAYPOST_CLI_MANIFEST_PERMISSIONS" \
-        --argjson include_mcp "$include_mcp" \
-        --argjson include_cli "$include_cli" \
-        --argjson migrate_mcp "$migrate_mcp" \
-        --argjson migrate_legacy_cli "$migrate_legacy_cli" '
-        def migrate_permission:
-            if type == "string" then
-                sub("^mcp__(workflow_mailbox|agent_mailbox|agent-mailbox|adwf_mailbox|adwf-mailbox)__"; "mcp__waypost__")
-                | sub("^mcp__waypost__mailbox_"; "mcp__waypost__waypost_")
-            else
-                .
-            end;
-        def is_legacy_waypost_broad_permission:
-            . == "Bash(waypost)" or . == "Bash(waypost *)";
-        .permissions.allow = (
-            (.permissions.allow // [])
-            | if $include_mcp == 1 then
-                (if $migrate_mcp == 1 then map(migrate_permission) else . end)
-                | . + $mcp_perms
-              else .
-              end
-            | if $include_cli == 1 then
-                map(select(. as $permission | ($prior_cli_perms | index($permission) | not)))
-                | if $migrate_legacy_cli == 1 then
-                    # Only the historical broad entries are identifiable
-                    # without an ownership manifest. Preserve lookalike
-                    # state-scoped rules rather than deleting user policy.
-                    map(select(is_legacy_waypost_broad_permission | not))
-                  else .
-                  end
-                | . + $cli_perms
-              else .
-              end
-            | unique
-        )
-    ' "$settings_input" > "$tmp_file"; then
-        rm -f "$tmp_file"
-        discard_claude_waypost_cli_manifest
-        rm -f "$settings_input_tmp"
-        rm -f "$settings_backup"
-        log_error "Failed to update Claude Waypost permissions: $claude_settings"
-        return 1
-    fi
-    rm -f "$settings_input_tmp"
-
-    if [[ -L "$claude_settings" || ( -e "$claude_settings" && ! -f "$claude_settings" ) ]]; then
-        rm -f "$tmp_file"
-        discard_claude_waypost_cli_manifest
-        rm -f "$settings_backup"
-        log_error "Refusing symlinked or non-file Claude settings path: $claude_settings"
-        return 1
-    fi
-
-    if waypost_rule_replace_file "$tmp_file" "$claude_settings"; then
-        if [[ $include_cli -eq 1 ]] && ! commit_claude_waypost_cli_manifest; then
-            if [[ $settings_existed -eq 1 ]]; then
-                if ! waypost_rule_replace_file "$settings_backup" "$claude_settings"; then
-                    rm -f "$settings_backup"
-                    log_error "Failed to restore Claude settings after manifest failure: $claude_settings"
-                fi
-            else
-                rm -f "$claude_settings"
-            fi
-            return 1
-        fi
-        rm -f "$settings_backup"
-        if [[ $include_mcp -eq 1 && $include_cli -eq 1 ]]; then
-            if [[ $migrate_mcp -eq 1 ]]; then
-                log_ok "Migrated Claude Waypost MCP and CLI permissions"
-            else
-                log_ok "Updated Claude Waypost MCP and CLI permissions (legacy approvals retained)"
-            fi
-        elif [[ $include_mcp -eq 1 ]]; then
-            if [[ $migrate_mcp -eq 1 ]]; then
-                log_ok "Migrated Claude Waypost MCP permissions"
-            else
-                log_ok "Updated Claude Waypost MCP permissions (legacy approvals retained)"
-            fi
-        else
-            log_ok "Updated Claude Waypost CLI permissions"
-        fi
-        return 0
-    fi
-
-    rm -f "$tmp_file"
-    discard_claude_waypost_cli_manifest
-    rm -f "$settings_backup"
-    log_error "Failed to write Claude Waypost permissions: $claude_settings"
-    return 1
-}
-
-ensure_claude_waypost_cli_permissions() {
-    ensure_waypost_cli_command || return 1
-    ensure_claude_waypost_permissions 0 1
-}
-
-ensure_claude_waypost_mcp_permissions() {
-    ensure_claude_waypost_permissions 1 0
-}
-
-install_ai_permission_rules() {
-    local status=0
-
-    log_info "Installing global AI authorization rules..."
-    if [[ "$AI_RULES_WAYPOST_PREREQUISITES" == unknown ]]; then
-        if ensure_waypost_authorization_prerequisites; then
-            AI_RULES_WAYPOST_PREREQUISITES=ready
-        else
-            AI_RULES_WAYPOST_PREREQUISITES=failed
-        fi
-    fi
-    if [[ "$AI_RULES_WAYPOST_PREREQUISITES" != ready ]]; then
-        log_warn "Skipping AI authorization rule changes; Waypost prerequisites are unavailable"
-        return 1
-    fi
-
-    install_agent_deck_workflow_rules || status=1
-    if migrate_codex_legacy_waypost_tool_permissions; then
-        if [[ $CODEX_LEGACY_MCP_CLEANUP_PENDING -eq 1 ]]; then
-            if codex_waypost_mcp_uses_builtin_command; then
-                remove_codex_legacy_waypost_mcps || status=1
-                CODEX_LEGACY_MCP_CLEANUP_PENDING=0
-            else
-                log_warn "Retaining Codex legacy MCPs; the Waypost MCP is no longer configured"
-                status=1
-            fi
-        fi
-    else
-        status=1
-    fi
-    ensure_claude_waypost_mcp_permissions || status=1
-    ensure_gemini_permanent_tool_approval || status=1
-    ensure_antigravity_waypost_permissions || status=1
-    install_waypost_cli_rules 1 || status=1
-
-    return "$status"
-}
-
-rewrite_claude_waypost_config() {
-    local claude_config="$HOME/.claude.json"
-    local tmp_file
-
-    if [[ ! -f "$claude_config" ]]; then
-        return 1
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would rewrite Claude MCP config with Waypost tool timeout in: $claude_config"
-        return 0
-    fi
-
-    tmp_file="$(mktemp "${TMPDIR:-/tmp}/claude-mcp-config.XXXXXX")" || {
-        log_error "Failed to create temporary file for Claude MCP config"
-        return 1
-    }
-
-    if ! jq --argjson timeout "$WAYPOST_MCP_TOOL_TIMEOUT_MS" '
-        .mcpServers = ((.mcpServers // {})
-            | del(.workflow_mailbox, .agent_mailbox, ."agent-mailbox", ."adwf-mailbox")
-            | .waypost = (
-                (.waypost // {})
-                | .type = (.type // "stdio")
-                | .command = "waypost"
-                | .args = ["mcp"]
-                | .timeout = $timeout
-                | .env = {}
-            ))
-    ' "$claude_config" > "$tmp_file"; then
-        rm -f "$tmp_file"
-        log_error "Failed to rewrite Claude MCP config: $claude_config"
-        return 1
-    fi
-
-    if mv "$tmp_file" "$claude_config"; then
-        log_ok "Rewrote Claude MCP config with Waypost tool timeout"
-        return 0
-    fi
-
-    rm -f "$tmp_file"
-    log_error "Failed to write Claude MCP config: $claude_config"
-    return 1
-}
-
-remove_claude_stale_waypost_mcps() {
-    local legacy_server
-    local -a legacy_servers=(workflow_mailbox agent_mailbox agent-mailbox adwf-mailbox)
-
-    if ! command -v claude &>/dev/null && [[ $CLAUDE_CODE_AVAILABLE -ne 1 ]]; then
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        for legacy_server in "${legacy_servers[@]}"; do
-            log_dry "Would run: claude mcp remove -s user $legacy_server"
-        done
-        return 0
-    fi
-
-    for legacy_server in "${legacy_servers[@]}"; do
-        claude mcp remove -s user "$legacy_server" >/dev/null 2>&1 || true
-    done
-}
-
-install_claude_waypost_mcp() {
-    if [[ -f "$HOME/.claude.json" ]]; then
-        rewrite_claude_waypost_config || return 1
-        return 0
-    fi
-
-    if ! command -v claude &>/dev/null && [[ $CLAUDE_CODE_AVAILABLE -ne 1 ]]; then
-        log_warn "Skipping Claude MCP install (claude not found)"
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would run: claude mcp add -s user waypost -- waypost mcp"
-        remove_claude_stale_waypost_mcps
-        return 0
-    fi
-
-    if claude mcp add -s user waypost -- waypost mcp; then
-        log_ok "Configured Claude MCP: waypost"
-        rewrite_claude_waypost_config || return 1
-        remove_claude_stale_waypost_mcps
-        return 0
-    fi
-
-    log_error "Failed to configure Claude MCP: waypost"
-    return 1
-}
-
-remove_obsolete_waypost_launchers() {
-    local legacy_launchers=(
-        "$HOME/.local/bin/adwf-mailbox-mcp"
-        "$HOME/.local/bin/agent-mailbox-mcp"
-    )
-    local legacy_launcher
-
-    for legacy_launcher in "${legacy_launchers[@]}"; do
-        if [[ ! -e "$legacy_launcher" ]] && [[ ! -L "$legacy_launcher" ]]; then
-            continue
-        fi
-
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would remove obsolete launcher: $legacy_launcher"
-            continue
-        fi
-
-        rm -f "$legacy_launcher"
-        log_info "Removed obsolete launcher: $legacy_launcher"
-    done
-}
-
-suggest_lsof_install() {
-    echo ""
-    log_info "agent-deck requires 'lsof'. Install it with:"
-    echo ""
-    case "$OS" in
-        linux|wsl)
-            echo "  # Debian/Ubuntu:"
-            echo "  sudo apt install lsof"
-            ;;
-        macos)
-            echo "  # Using Homebrew:"
-            echo "  brew install lsof"
-            ;;
-        *)
-            echo "  Install 'lsof' using your system package manager."
-            ;;
-    esac
-    echo ""
-}
-
-check_agent_deck_prerequisites() {
-    log_info "Checking agent-deck prerequisites..."
-
-    # agent-deck depends on lsof on supported Unix-like hosts.
-    case "$OS" in
-        linux|wsl|macos)
-            if ! command -v lsof &>/dev/null; then
-                if [[ $DRY_RUN -eq 1 ]]; then
-                    log_dry "Would use lsof installed with required CLI tools"
-                    return 0
-                fi
-                log_error "Missing required command: lsof"
-                suggest_lsof_install
-                return 1
-            fi
-            log_ok "Found required command: lsof"
-            ;;
-        *)
-            log_warn "Skipping lsof check on unsupported OS: $OS"
-            ;;
-    esac
-
-    return 0
-}
-
-remove_agent_deck_codext_command() {
-    local agent_deck_config="$HOME/.agent-deck/config.toml"
-
-    if ! command -v agent-deck &>/dev/null && [[ $AGENT_DECK_AVAILABLE -ne 1 ]]; then
-        return 0
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would remove obsolete [codex] command = \"codext\" references from: $agent_deck_config"
-        return 0
-    fi
-
-    if [[ ! -f "$agent_deck_config" ]]; then
-        return 0
-    fi
-
-    perl -0pi -e '
-        my @lines = split /\n/, $_, -1;
-        pop @lines if @lines && $lines[-1] eq "";
-
-        my @out = ();
-        my $in_codex = 0;
-
-        for my $line (@lines) {
-          if ($line =~ /^\s*\[codex\]\s*$/) {
-            $in_codex = 1;
-            push @out, $line;
-            next;
-          }
-
-          if ($in_codex && $line =~ /^\s*\[/) {
-            $in_codex = 0;
-          }
-
-          if ($in_codex && $line =~ /^\s*#?\s*command\s*=\s*"codext"\s*$/) {
-            next;
-          }
-
-          push @out, $line;
-        }
-
-        $_ = join("\n", @out);
-        $_ .= "\n";
-    ' "$agent_deck_config" || {
-        log_error "Failed to remove obsolete Codex command from: $agent_deck_config"
-        return 1
-    }
-
-    log_ok "Removed obsolete [codex] codext command references when present"
-    return 0
-}
-
-configure_agent_deck_updates() {
-    local agent_deck_config="$HOME/.agent-deck/config.toml"
-
-    ensure_toml_literal_key "$agent_deck_config" "updates" "auto_update" "false" || return 1
-    ensure_toml_literal_key "$agent_deck_config" "updates" "check_enabled" "false" || return 1
-    ensure_toml_literal_key "$agent_deck_config" "updates" "notify_in_cli" "false" || return 1
-}
-
-configure_agent_deck_kiro_tool() {
-    local agent_deck_config="$HOME/.agent-deck/config.toml"
-
-    ensure_toml_string_key "$agent_deck_config" "tools.kiro" "command" "kiro-cli" || return 1
-    ensure_toml_literal_key "$agent_deck_config" "tools.kiro" "busy_patterns" '["thinking...", "processing..."]' || return 1
-}
-
-is_agent_deck_related_skill() {
-    local skill_name="$1"
-    case "$skill_name" in
-        agent-deck|agent-deck-workflow)
-            return 0
-            ;;
-        *)
-            return 1
-            ;;
-    esac
-}
-
-detect_installed_agent_deck() {
-    if command -v agent-deck &>/dev/null; then
-        AGENT_DECK_AVAILABLE=1
-        log_ok "Found agent-deck"
-    else
-        AGENT_DECK_AVAILABLE=0
-        log_warn "agent-deck not found; skipping agent-deck related skills"
-    fi
-}
-
-setup_agent_deck_integration() {
-    local agent_deck_planned=0
-
-    if ! command -v agent-deck &>/dev/null; then
-        if [[ $DRY_RUN -eq 1 && $AGENT_DECK_AVAILABLE -eq 1 ]]; then
-            agent_deck_planned=1
-            log_dry "Would use newly installed agent-deck"
-        else
-            AGENT_DECK_AVAILABLE=0
-            log_warn "agent-deck not found; skipping agent-deck related skills and policy/rule links"
-            return 0
-        fi
-    else
-        AGENT_DECK_AVAILABLE=1
-        log_ok "Found agent-deck"
-    fi
-
-    if ! check_agent_deck_prerequisites; then
-        return 1
-    fi
-
-    if ! remove_agent_deck_codext_command; then
-        return 1
-    fi
-
-    if ! configure_agent_deck_updates; then
-        return 1
-    fi
-
-    if ! configure_agent_deck_kiro_tool; then
-        return 1
-    fi
-
-    local has_hooks_cmd=0
-    if [[ $agent_deck_planned -eq 0 ]] && agent-deck hooks status >/dev/null 2>&1; then
-        has_hooks_cmd=1
-    fi
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        if [[ $agent_deck_planned -eq 1 ]]; then
-            log_dry "Would run: agent-deck hooks install if supported"
-        elif [[ $has_hooks_cmd -eq 1 ]]; then
-            log_dry "Would run: agent-deck hooks install"
-        else
-            log_warn "agent-deck hooks command not available; skipping Claude hook install"
-        fi
-        log_dry "Would run: agent-deck codex-hooks install"
-        return 0
-    fi
-
-    if [[ $has_hooks_cmd -eq 1 ]]; then
-        if agent-deck hooks install >/dev/null 2>&1; then
-            log_ok "Configured agent-deck Claude hooks"
-        else
-            log_warn "Failed to configure agent-deck Claude hooks (continue)"
-            log_info "You can retry manually: agent-deck hooks install"
-        fi
-    else
-        log_warn "agent-deck hooks command not available; skipping Claude hook install"
-    fi
-
-    if agent-deck codex-hooks install >/dev/null 2>&1; then
-        log_ok "Configured agent-deck Codex hooks"
-    else
-        log_warn "Failed to configure agent-deck Codex hooks (continue)"
-        log_info "You can retry manually: agent-deck codex-hooks install"
-    fi
-
-    return 0
-}
-
 install_home_configs() {
     local config_submodules_ready="${1:-1}"
     local zsh_stack_ready="${2:-1}"
@@ -5971,16 +3966,18 @@ install_home_configs() {
 install_ai_agent_config() {
     local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}"
 
-    if [[ $WAYPOST_CONFIG_SWITCH_READY -ne 1 ]]; then
-        log_warn "Skipping AI agent config; Waypost preparation did not complete"
-        return 0
+    AI_AGENT_CONFIG_READY=0
+    ensure_ai_migration_ready || return 1
+    if ! install_copy "ai-agent" "$config_dir/ai-agent"; then
+        return 1
     fi
-
-    install_copy "ai-agent" "$config_dir/ai-agent"
+    AI_AGENT_CONFIG_READY=1
+    return 0
 }
 
 install_xdg_configs() {
     local config_submodules_ready="${1:-1}"
+    local status=0
 
     log_info "Installing XDG config directory files..."
 
@@ -6013,11 +4010,16 @@ install_xdg_configs() {
 
     # AI-related configs
     if should_install_ai_agent_config; then
-        install_ai_agent_config
+        if [[ $AI_MIGRATION_PREFLIGHT_STATUS -eq 2 ]]; then
+            log_warn "Skipping AI Agent config; legacy workflow migration is required"
+        else
+            install_ai_agent_config || status=1
+        fi
     fi
 
     # GRC (Generic Colouriser)
-    install_copy "grc" "$config_dir/grc"
+    install_copy "grc" "$config_dir/grc" || status=1
+    return "$status"
 }
 
 install_local_bin_helpers() {
@@ -6046,233 +4048,11 @@ install_local_bin_helpers() {
         "$bin_dir/x11-wayland-clipboard-bridge"
 }
 
-prepare_skills_target_dir() {
-    local tool_name="$1"
-    local skills_dir="$2"
-    local action
-
-    # Ensure parent directory exists
-    local skills_parent
-    skills_parent="$(dirname "$skills_dir")"
-    if [[ ! -d "$skills_parent" ]]; then
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would create directory: $skills_parent"
-        else
-            mkdir -p "$skills_parent"
-            log_info "Created directory: $skills_parent"
-        fi
-    fi
-
-    # If skills path is a symlink, convert it to a real directory first.
-    # This prevents accidental operations on the symlink target.
-    if [[ -L "$skills_dir" ]]; then
-        log_warn "$tool_name skills path is a symlink: $skills_dir -> $(readlink "$skills_dir")"
-
-        if symlink_points_to "$skills_dir" "$SCRIPT_DIR/ai-agent/skills" \
-            || symlink_points_to "$skills_dir" "$SHARED_AI_AGENT_DIR/skills"; then
-            if [[ $DRY_RUN -eq 1 ]]; then
-                log_dry "Would migrate installer-managed skills directory: $skills_dir"
-            else
-                rm -f "$skills_dir"
-                log_info "Removed installer-managed skills directory symlink: $skills_dir"
-            fi
-        elif [[ $FORCE -eq 1 ]]; then
-            if ! backup_item "$skills_dir"; then
-                return 1
-            fi
-        elif [[ $INTERACTIVE -eq 1 ]]; then
-            prompt_user "$skills_dir"
-            action=$?
-            case "$action" in
-                0) # skip
-                    return 1
-                    ;;
-                1) # backup
-                    if ! backup_item "$skills_dir"; then
-                        return 1
-                    fi
-                    ;;
-                2) # force replace
-                    if [[ $DRY_RUN -eq 1 ]]; then
-                        log_dry "Would remove existing path: $skills_dir"
-                    else
-                        remove_installed_path "$skills_dir"
-                        log_info "Removed existing path: $skills_dir"
-                    fi
-                    ;;
-                3) # cancel
-                    log_info "Installation cancelled by user"
-                    exit 0
-                    ;;
-            esac
-        else
-            log_warn "Skipping $tool_name skills setup. Use --force or --interactive to migrate $skills_dir."
-            return 1
-        fi
-    elif [[ -e "$skills_dir" ]] && [[ ! -d "$skills_dir" ]]; then
-        log_warn "$tool_name skills path exists but is not a directory: $skills_dir"
-        if [[ $FORCE -eq 1 ]]; then
-            if ! backup_item "$skills_dir"; then
-                return 1
-            fi
-        elif [[ $INTERACTIVE -eq 1 ]]; then
-            prompt_user "$skills_dir"
-            action=$?
-            case "$action" in
-                0) # skip
-                    return 1
-                    ;;
-                1) # backup
-                    if ! backup_item "$skills_dir"; then
-                        return 1
-                    fi
-                    ;;
-                2) # force replace
-                    if [[ $DRY_RUN -eq 1 ]]; then
-                        log_dry "Would remove existing path: $skills_dir"
-                    else
-                        remove_installed_path "$skills_dir"
-                        log_info "Removed existing path: $skills_dir"
-                    fi
-                    ;;
-                3) # cancel
-                    log_info "Installation cancelled by user"
-                    exit 0
-                    ;;
-            esac
-        else
-            log_warn "Skipping $tool_name skills setup. Use --force or --interactive to replace $skills_dir."
-            return 1
-        fi
-    fi
-
-    if [[ ! -d "$skills_dir" ]]; then
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would create directory: $skills_dir"
-        else
-            mkdir -p "$skills_dir"
-            log_info "Created directory: $skills_dir"
-        fi
-    fi
-
-    return 0
-}
-
-cleanup_dead_skill_links() {
-    local tool_name="$1"
-    local tool_skills_dir="$2"
-    local src_skills_dir="$SCRIPT_DIR/ai-agent/skills"
-
-    if [[ ! -d "$tool_skills_dir" ]]; then
-        return 0
-    fi
-
-    for installed_skill in "$tool_skills_dir"/*; do
-        if [[ ! -e "$installed_skill" ]] && [[ ! -L "$installed_skill" ]]; then
-            continue
-        fi
-        if [[ ! -L "$installed_skill" ]]; then
-            continue
-        fi
-
-        local skill_name
-        skill_name=$(basename "$installed_skill")
-        local src_skill_dir="$src_skills_dir/$skill_name"
-        if [[ -e "$src_skill_dir" ]]; then
-            continue
-        fi
-
-        if ! symlink_points_to "$installed_skill" "$src_skill_dir" \
-            && ! symlink_points_to "$installed_skill" "$SHARED_AI_AGENT_DIR/skills/$skill_name"; then
-            continue
-        fi
-        if [[ -e "$installed_skill" ]]; then
-            continue
-        fi
-
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would remove dead $tool_name skill link: $installed_skill -> $(readlink "$installed_skill")"
-        else
-            rm "$installed_skill"
-            log_info "Removed dead $tool_name skill link: $installed_skill"
-        fi
-    done
-}
-
-install_skills_individually() {
-    local tool_name="$1"
-    local tool_skills_dir="$2"
-    local missing_only="${3:-0}"
-    local target_prepared="${4:-0}"
-    local src_skills_dir="$SCRIPT_DIR/ai-agent/skills"
-
-    if [[ $missing_only -eq 1 ]]; then
-        log_info "Installing missing $tool_name skills..."
-        if ! skills_directory_is_available "$tool_skills_dir"; then
-            log_error "$tool_name skills path is missing: $tool_skills_dir"
-            return 1
-        fi
-    else
-        log_info "Installing $tool_name skills (individually)..."
-
-        if [[ $target_prepared -eq 0 ]]; then
-            if ! prepare_skills_target_dir "$tool_name" "$tool_skills_dir"; then
-                return 0
-            fi
-        fi
-    fi
-
-    # The shared Gemini directory can contain user-managed skills and links.
-    # Missing-only sync must not alter its existing entries.
-    if [[ $missing_only -ne 1 ]]; then
-        cleanup_dead_skill_links "$tool_name" "$tool_skills_dir"
-    fi
-
-    if [[ -d "$src_skills_dir" ]]; then
-        for skill_dir in "$src_skills_dir"/*; do
-            if [[ -d "$skill_dir" ]]; then
-                local skill_name
-                skill_name=$(basename "$skill_dir")
-                local target_skill="$tool_skills_dir/$skill_name"
-
-                if is_agent_deck_related_skill "$skill_name" && [[ $AGENT_DECK_AVAILABLE -eq 0 ]]; then
-                    log_warn "Skipping $tool_name skill '$skill_name' (agent-deck not installed)"
-                    skipped=$((skipped + 1))
-                    continue
-                fi
-
-                if [[ $missing_only -eq 1 ]] && [[ -e "$target_skill" || -L "$target_skill" ]]; then
-                    continue
-                fi
-
-                link_shared_ai_agent_item "skills/$skill_name" "$target_skill"
-            fi
-        done
-    fi
-}
-
-skills_directory_is_available() {
-    local skills_dir="$1"
-
-    if [[ -d "$skills_dir" ]] || [[ -L "$skills_dir" ]]; then
-        return 0
-    fi
-
-    [[ $DRY_RUN -eq 1 ]] \
-        && [[ "$skills_dir" == "$SHARED_AGENT_SKILLS_DIR" ]] \
-        && [[ $SHARED_AGENT_SKILLS_DIR_READY -eq 1 ]]
-}
-
-install_claude_skills() {
-    install_skills_individually "Claude Code" "$HOME/.claude/skills"
-}
-
 install_claude_config() {
     log_info "Installing Claude Code config..."
 
     local claude_dir="$HOME/.claude"
 
-    # Create .claude directory if needed
     if [[ ! -d "$claude_dir" ]]; then
         if [[ $DRY_RUN -eq 1 ]]; then
             log_dry "Would create directory: $claude_dir"
@@ -6282,143 +4062,9 @@ install_claude_config() {
         fi
     fi
 
-    # Link shared instructions from the stable installed snapshot.
     link_shared_ai_agent_item "CLAUDE.md" "$claude_dir/CLAUDE.md"
-    # CLAUDE.md uses @modules/* relative imports.
     link_shared_ai_agent_item "modules" "$claude_dir/modules"
-
-    # Link skills individually (required by Claude Code)
-    if should_install_ai_skills; then
-        install_claude_skills
-    fi
-
-    # Install workflow permission init script to ~/.local/bin
-    local bin_dir="$HOME/.local/bin"
-    link_shared_ai_agent_item "skills/agent-deck-workflow/scripts/agent-deck-workflow-init-permissions.sh" "$bin_dir/agent-deck-workflow-init-permissions"
-    link_shared_ai_agent_item "skills/agent-deck-workflow/scripts/adwf-send-and-wake.sh" "$bin_dir/adwf-send-and-wake"
-
-    # Link statusline script
     link_shared_ai_agent_item "claude/statusline-command.sh" "$claude_dir/statusline-command.sh"
-
-    if ! waypost_config_switch_is_ready "Claude"; then
-        return 0
-    fi
-
-    install_claude_waypost_mcp || return 1
-    remove_obsolete_waypost_launchers
-}
-
-cleanup_duplicate_skill_links() {
-    local tool_name="$1"
-    local duplicate_skills_dir="$2"
-    local src_skills_dir="$SCRIPT_DIR/ai-agent/skills"
-
-    if [[ ! -d "$duplicate_skills_dir" ]]; then
-        return 0
-    fi
-
-    cleanup_dead_skill_links "$tool_name" "$duplicate_skills_dir"
-
-    for skill_dir in "$src_skills_dir"/*; do
-        if [[ -d "$skill_dir" ]]; then
-            local skill_name
-            skill_name=$(basename "$skill_dir")
-            local target_link="$duplicate_skills_dir/$skill_name"
-
-            # Remove only links created by this installer.
-            if [[ -L "$target_link" ]] \
-                && { symlink_points_to "$target_link" "$src_skills_dir/$skill_name" \
-                    || symlink_points_to "$target_link" "$SHARED_AI_AGENT_DIR/skills/$skill_name"; }; then
-                if [[ $DRY_RUN -eq 1 ]]; then
-                    log_dry "Would remove duplicate $tool_name skill link: $target_link"
-                else
-                    rm "$target_link"
-                    log_info "Removed duplicate $tool_name skill link: $target_link"
-                fi
-            fi
-        fi
-    done
-}
-
-has_shared_gemini_skill_conflicts() {
-    local agents_skills_dir="$1"
-    local src_skills_dir="$SCRIPT_DIR/ai-agent/skills"
-
-    if [[ ! -d "$agents_skills_dir" ]] && [[ ! -L "$agents_skills_dir" ]]; then
-        return 1
-    fi
-
-    for skill_dir in "$src_skills_dir"/*; do
-        if [[ -d "$skill_dir" ]]; then
-            local skill_name
-            skill_name=$(basename "$skill_dir")
-            if [[ -f "$agents_skills_dir/$skill_name/SKILL.md" ]]; then
-                return 0
-            fi
-        fi
-    done
-
-    return 1
-}
-
-install_gemini_skills() {
-    local agents_skills_dir="$SHARED_AGENT_SKILLS_DIR"
-    local gemini_skills_dir="$HOME/.gemini/skills"
-
-    # Newer Gemini setup may load skills from ~/.agents/skills.
-    # Installing duplicates in ~/.gemini/skills triggers skill conflict warnings.
-    if [[ $SHARED_AGENT_SKILLS_DIR_READY -eq 1 ]] \
-        || has_shared_gemini_skill_conflicts "$agents_skills_dir"; then
-        log_info "Detected shared Gemini skills path: $agents_skills_dir"
-        install_skills_individually "Gemini shared" "$agents_skills_dir" 1 || return 1
-        log_warn "Skipping Gemini skill links under $gemini_skills_dir to avoid duplicate skill conflicts"
-        cleanup_duplicate_skill_links "Gemini" "$gemini_skills_dir"
-        return 0
-    fi
-
-    install_skills_individually "Gemini CLI" "$HOME/.gemini/skills"
-}
-
-install_antigravity_skills() {
-    install_skills_individually "Antigravity CLI" "$HOME/.gemini/antigravity-cli/skills"
-}
-
-install_antigravity_config() {
-    log_info "Installing Antigravity CLI config..."
-
-    if should_install_ai_skills; then
-        install_antigravity_skills
-    fi
-
-    if ! waypost_config_switch_is_ready "Antigravity"; then
-        return 0
-    fi
-
-    install_antigravity_waypost_mcp
-}
-
-install_kiro_skills() {
-    install_skills_individually "Kiro CLI" "$HOME/.kiro/skills"
-}
-
-install_kiro_config() {
-    log_info "Installing Kiro CLI config..."
-
-    if command -v kiro-cli &>/dev/null; then
-        log_ok "Found kiro-cli"
-    else
-        log_warn "kiro-cli not found; writing Kiro config files only"
-    fi
-
-    if should_install_ai_skills; then
-        install_kiro_skills
-    fi
-
-    if ! waypost_config_switch_is_ready "Kiro CLI"; then
-        return 0
-    fi
-
-    install_kiro_waypost_mcp
 }
 
 install_gemini_config() {
@@ -6435,187 +4081,8 @@ install_gemini_config() {
         fi
     fi
 
-    # Link shared instructions from the stable installed snapshot.
     link_shared_ai_agent_item "GEMINI.md" "$gemini_dir/GEMINI.md"
-    # GEMINI.md uses @modules/* relative imports.
     link_shared_ai_agent_item "modules" "$gemini_dir/modules"
-
-    # Link skills individually for reliability
-    if should_install_ai_skills; then
-        install_gemini_skills
-    fi
-
-    if ! waypost_config_switch_is_ready "Gemini"; then
-        return 0
-    fi
-
-    install_gemini_waypost_mcp || return 1
-}
-
-install_codex_skills() {
-    local codex_skills_dir="$SHARED_AGENT_SKILLS_DIR"
-    local legacy_codex_skills_dir="$HOME/.codex/skills"
-    local status=0
-
-    SHARED_AGENT_SKILLS_DIR_READY=0
-    CODEX_SKILLS_DIR_READY=0
-    if ! prepare_skills_target_dir "Codex" "$codex_skills_dir"; then
-        return 0
-    fi
-
-    SHARED_AGENT_SKILLS_DIR_READY=1
-    CODEX_SKILLS_DIR_READY=1
-    install_skills_individually "Codex" "$codex_skills_dir" 0 1 || status=1
-
-    # Codex also discovers ~/.agents/skills. Remove only old installer links
-    # from the legacy path so the same skill is not exposed twice.
-    if [[ -L "$legacy_codex_skills_dir" ]]; then
-        if symlink_points_to "$legacy_codex_skills_dir" "$SCRIPT_DIR/ai-agent/skills" \
-            || symlink_points_to "$legacy_codex_skills_dir" "$SHARED_AI_AGENT_DIR/skills"; then
-            if [[ $DRY_RUN -eq 1 ]]; then
-                log_dry "Would remove legacy Codex skills directory: $legacy_codex_skills_dir"
-            else
-                rm "$legacy_codex_skills_dir"
-                log_info "Removed legacy Codex skills directory: $legacy_codex_skills_dir"
-            fi
-        fi
-    else
-        cleanup_duplicate_skill_links "Codex legacy" "$legacy_codex_skills_dir" || status=1
-    fi
-
-    return "$status"
-}
-
-ensure_codex_tui_usage_limit_resume_prompt() {
-    local codex_config="$HOME/.codex/config.toml"
-    local prompt="The previous turn stopped because the active account hit a usage limit. You can go on now."
-
-    ensure_toml_string_key "$codex_config" "tui" "usage_limit_resume_prompt" "$prompt"
-}
-
-install_opencode_skills() {
-    install_skills_individually "OpenCode" "$HOME/.config/opencode/skills"
-}
-
-install_all_ai_skills() {
-    local status=0
-
-    log_info "Installing AI skills only..."
-    install_codex_skills || status=1
-    install_claude_skills || status=1
-    install_gemini_skills || status=1
-    install_antigravity_skills || status=1
-    install_kiro_skills || status=1
-    install_opencode_skills || status=1
-
-    return "$status"
-}
-
-opencode_config_file_path() {
-    local opencode_dir="$1"
-
-    if [[ -f "$opencode_dir/opencode.json" ]]; then
-        echo "$opencode_dir/opencode.json"
-        return 0
-    fi
-
-    if [[ -f "$opencode_dir/config.json" ]]; then
-        echo "$opencode_dir/config.json"
-        return 0
-    fi
-
-    echo "$opencode_dir/opencode.json"
-}
-
-install_codex_config() {
-    log_info "Installing Codex config..."
-
-    local codex_dir="$HOME/.codex"
-
-    if [[ ! -d "$codex_dir" ]]; then
-        if [[ $DRY_RUN -eq 1 ]]; then
-            log_dry "Would create directory: $codex_dir"
-        else
-            mkdir -p "$codex_dir"
-            log_info "Created directory: $codex_dir"
-        fi
-    fi
-
-    if should_install_ai_skills; then
-        install_codex_skills
-    fi
-    # ensure_codex_tui_usage_limit_resume_prompt || return 1
-
-    if ! waypost_config_switch_is_ready "Codex"; then
-        return 0
-    fi
-
-    install_codex_waypost_mcp || return 1
-}
-
-install_opencode_waypost_mcp() {
-    local opencode_dir="$HOME/.config/opencode"
-    local config_file
-    local tmp_file
-
-    config_file="$(opencode_config_file_path "$opencode_dir")"
-
-    if [[ $DRY_RUN -eq 1 ]]; then
-        log_dry "Would ensure OpenCode MCP config in: $config_file"
-        return 0
-    fi
-
-    tmp_file="$(mktemp "${TMPDIR:-/tmp}/opencode-mcp-config.XXXXXX")" || {
-        log_error "Failed to create temporary file for OpenCode MCP config"
-        return 1
-    }
-
-    if [[ -f "$config_file" ]]; then
-        if ! jq '
-            .["$schema"] //= "https://opencode.ai/config.json"
-            | .mcp = ((.mcp // {})
-                | del(.workflow_mailbox, .agent_mailbox, ."agent-mailbox", ."adwf-mailbox")
-                | .waypost = {
-                    type: "local",
-                    command: ["waypost", "mcp"],
-                    environment: {
-                        AGENTDECK_INSTANCE_ID: "{env:AGENTDECK_INSTANCE_ID}",
-                        TMUX: "{env:TMUX}"
-                    }
-                })
-        ' "$config_file" > "$tmp_file"; then
-            rm -f "$tmp_file"
-            log_error "Failed to update OpenCode MCP config: $config_file"
-            return 1
-        fi
-    elif ! jq -n '
-        {
-            "$schema": "https://opencode.ai/config.json",
-            mcp: {
-                waypost: {
-                    type: "local",
-                    command: ["waypost", "mcp"],
-                    environment: {
-                        AGENTDECK_INSTANCE_ID: "{env:AGENTDECK_INSTANCE_ID}",
-                        TMUX: "{env:TMUX}"
-                    }
-                }
-            }
-        }
-    ' > "$tmp_file"; then
-        rm -f "$tmp_file"
-        log_error "Failed to create OpenCode MCP config: $config_file"
-        return 1
-    fi
-
-    if mv "$tmp_file" "$config_file"; then
-        log_ok "Ensured OpenCode MCP config: waypost"
-        return 0
-    fi
-
-    rm -f "$tmp_file"
-    log_error "Failed to write OpenCode MCP config: $config_file"
-    return 1
 }
 
 install_opencode_config() {
@@ -6632,25 +4099,19 @@ install_opencode_config() {
         fi
     fi
 
-    # Link shared instructions from the stable installed snapshot.
     link_shared_ai_agent_item "AGENTS.md" "$opencode_dir/AGENTS.md"
-    # AGENTS.md uses @modules/* relative imports.
     link_shared_ai_agent_item "modules" "$opencode_dir/modules"
-
-    # Link skills individually for OpenCode
-    if should_install_ai_skills; then
-        install_opencode_skills
-    fi
-
-    if ! waypost_config_switch_is_ready "OpenCode"; then
-        return 0
-    fi
-
-    install_opencode_waypost_mcp
 }
 
 install_snapshot_dependent_ai_configs() {
     if ! component_is_selected "ai"; then
+        return 0
+    fi
+
+    ensure_ai_migration_ready || return 1
+
+    if [[ $AI_AGENT_CONFIG_READY -ne 1 ]]; then
+        log_warn "Skipping AI client configs; the AI Agent config is unavailable"
         return 0
     fi
 
@@ -6659,16 +4120,8 @@ install_snapshot_dependent_ai_configs() {
         return 0
     fi
 
-    # Codex prepares the shared ~/.agents/skills path used by Gemini.
-    run_best_effort "Codex config" install_codex_config
     run_best_effort "Claude config" install_claude_config
     run_best_effort "Gemini config" install_gemini_config
-    run_best_effort "Antigravity config" install_antigravity_config
-    run_best_effort "Kiro config" install_kiro_config
-    # This installer depends on the Codex skills directory prepared above.
-    if component_is_selected "ai-skills"; then
-        run_best_effort "ast-grep skill" install_ast_grep_skill
-    fi
     run_best_effort "OpenCode config" install_opencode_config
     return 0
 }
@@ -6700,11 +4153,14 @@ install_serena_config() {
 
 install_selected_components() {
     local config_submodules_ready="${1:-1}"
+    local ai_migration_ready=1
 
     log_info "Installing selected sections: $(selected_components_label)"
 
-    if component_is_selected "xdg" || component_is_selected "ai"; then
-        run_best_effort "Waypost preparation" prepare_waypost_config_switch
+    if component_is_selected "ai"; then
+        if ! run_best_effort "AI migration preflight" ensure_ai_migration_ready; then
+            ai_migration_ready=0
+        fi
     fi
 
     if component_is_selected "home"; then
@@ -6715,9 +4171,11 @@ install_selected_components() {
     if component_is_selected "xdg"; then
         run_best_effort "XDG configs" \
             install_xdg_configs "$config_submodules_ready"
-    elif component_is_selected "ai"; then
+    elif component_is_selected "ai" && [[ $ai_migration_ready -eq 1 ]]; then
         log_info "Installing AI Agent config..."
         run_best_effort "AI Agent config" install_ai_agent_config
+    elif component_is_selected "ai"; then
+        log_warn "Skipping AI Agent config; legacy workflow migration is required"
     fi
 
     if component_is_selected "bin"; then
@@ -6725,22 +4183,15 @@ install_selected_components() {
     fi
 
     if component_is_selected "ai" \
-        || component_is_selected "ai-skills"; then
-        run_best_effort "Shared AI agent snapshot" \
-            install_shared_ai_agent_snapshot
+        && [[ $ai_migration_ready -eq 1 && $AI_AGENT_CONFIG_READY -eq 1 ]]; then
+        install_ai_shared_assets
         if [[ $SHARED_AI_AGENT_READY -eq 1 ]]; then
-            detect_installed_agent_deck
-            if component_is_selected "ai" || component_is_selected "ai-skills"; then
-                run_best_effort "AI skills" install_all_ai_skills
-            fi
-        elif component_is_selected "ai" || component_is_selected "ai-skills"; then
-            log_warn "Skipping AI skills; the shared AI agent snapshot is unavailable"
+            install_snapshot_dependent_ai_configs
+        else
+            log_warn "Skipping AI client configs; the shared AI agent snapshot is unavailable"
         fi
-    fi
-
-    if component_is_selected "ai-rules"; then
-        prepare_ai_rules_waypost_prerequisites
-        run_best_effort "AI authorization rules" install_ai_permission_rules
+    elif component_is_selected "ai" && [[ $ai_migration_ready -eq 1 ]]; then
+        log_warn "Skipping shared AI assets; the AI Agent config is unavailable"
     fi
 
     if component_is_selected "serena"; then
@@ -7061,6 +4512,7 @@ print_summary() {
 
 main() {
     local config_submodules_ready=1
+    local ai_migration_ready=1
 
     parse_args "$@"
 
@@ -7092,35 +4544,18 @@ main() {
     run_best_effort "Node.js and npm" install_nodejs_with_nvm
     run_best_effort "Bun" install_bun
 
-    if run_best_effort "Codex CLI" install_codex_cli; then
-        CODEX_CLI_AVAILABLE=1
-    fi
+    run_best_effort "Codex CLI" install_codex_cli
 
-    if run_best_effort "Claude Code" \
-        install_remote_cli "Claude Code" "claude" "$CLAUDE_CODE_INSTALL_URL" ""; then
-        CLAUDE_CODE_AVAILABLE=1
-    fi
+    run_best_effort "Claude Code" \
+        install_remote_cli "Claude Code" "claude" "$CLAUDE_CODE_INSTALL_URL" ""
 
     run_best_effort "Antigravity CLI" \
         install_remote_cli "Antigravity CLI" "agy" \
         "$ANTIGRAVITY_INSTALL_URL" "$ANTIGRAVITY_INSTALL_SHA256"
 
-    if run_best_effort "agent-deck" \
-        install_remote_cli "agent-deck" "agent-deck" \
-        "$AGENT_DECK_INSTALL_URL" "$AGENT_DECK_INSTALL_SHA256" \
-        --version "$AGENT_DECK_VERSION" --skip-tmux-config --non-interactive; then
-        AGENT_DECK_AVAILABLE=1
-    fi
-
-    run_best_effort "agent-browser" install_agent_browser
     run_best_effort "ast-grep" install_ast_grep
     run_best_effort "codegraph" install_codegraph
     run_best_effort "tree-sitter CLI" install_tree_sitter_cli
-
-    if component_is_selected "ai"; then
-        run_best_effort "Waypost preparation" prepare_waypost_config_switch
-        run_best_effort "agent-deck integration" setup_agent_deck_integration
-    fi
 
     # Initialize only submodules required by enabled sections when skipping.
     if [[ $SKIP_COMPONENTS_REQUESTED -eq 1 ]]; then
@@ -7134,8 +4569,9 @@ main() {
     fi
 
     if component_is_selected "ai"; then
-        run_best_effort "Shared AI agent snapshot" \
-            install_shared_ai_agent_snapshot
+        if ! run_best_effort "AI migration preflight" ensure_ai_migration_ready; then
+            ai_migration_ready=0
+        fi
     fi
 
     # Install configs
@@ -7146,19 +4582,27 @@ main() {
     if component_is_selected "xdg"; then
         run_best_effort "XDG configs" \
             install_xdg_configs "$config_submodules_ready"
-    elif component_is_selected "ai"; then
+    elif component_is_selected "ai" && [[ $ai_migration_ready -eq 1 ]]; then
         log_info "Installing AI Agent config..."
         run_best_effort "AI Agent config" install_ai_agent_config
+    elif component_is_selected "ai"; then
+        log_warn "Skipping AI Agent config; legacy workflow migration is required"
     fi
+
+    if component_is_selected "ai" \
+        && [[ $ai_migration_ready -eq 1 && $AI_AGENT_CONFIG_READY -eq 1 ]]; then
+        install_ai_shared_assets
+        if [[ $SHARED_AI_AGENT_READY -eq 1 ]]; then
+            install_snapshot_dependent_ai_configs
+        else
+            log_warn "Skipping AI client configs; the shared AI agent snapshot is unavailable"
+        fi
+    elif component_is_selected "ai" && [[ $ai_migration_ready -eq 1 ]]; then
+        log_warn "Skipping shared AI assets; the AI Agent config is unavailable"
+    fi
+
     if component_is_selected "bin"; then
         run_best_effort "Local bin helpers" install_local_bin_helpers
-    fi
-    if component_is_selected "ai"; then
-        install_snapshot_dependent_ai_configs
-    fi
-    if component_is_selected "ai-rules"; then
-        prepare_ai_rules_waypost_prerequisites
-        run_best_effort "AI authorization rules" install_ai_permission_rules
     fi
     if component_is_selected "serena"; then
         run_best_effort "Serena config" install_serena_config
