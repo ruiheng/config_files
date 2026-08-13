@@ -46,17 +46,10 @@ ehthumbs.db
 Thumbs.db
 
 
-# AI agents and related
-.claude/
-.codex/
-.gemini/
-.antigravitycli/
+# Agent-generated local data
 .screenshots/
-.codegraph/
 .worktrees/
 .agent-worktrees/
-.superpowers/
-.serena/
 
 # Agent workflow temporary/local overrides
 .agent-artifacts/

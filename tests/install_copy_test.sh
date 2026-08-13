@@ -827,6 +827,19 @@ test_global_gitignore_preserves_agentgear_local_paths() {
         || fail_test "global gitignore no longer ignores Agentgear artifacts"
     grep -Fqx "tool-profiles.local.toml" "$REPO_ROOT/gitignore" \
         || fail_test "global gitignore no longer ignores project tool-profile overrides"
+
+    local project_dir
+    for project_dir in \
+        .claude/ \
+        .codex/ \
+        .gemini/ \
+        .antigravitycli/ \
+        .codegraph/ \
+        .superpowers/ \
+        .serena/; do
+        ! grep -Fqx "$project_dir" "$REPO_ROOT/gitignore" \
+            || fail_test "global gitignore hides agent project directory: $project_dir"
+    done
 }
 
 test_zshrc_uses_managed_copy_merge() {
