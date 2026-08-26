@@ -62,10 +62,10 @@ Options:
   --help, -h        Show help message
 ```
 
-`--only` can be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`, or
-`all`. Partial selections skip unrelated tool/CLI bootstrap, OS setup, and
-Neovim checks. Selections containing `home` or `xdg` initialize their required
-Git submodules before copying. If initialization fails, only the
+`--only` can be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`,
+`tools`, or `all`. Partial selections skip unrelated tool/CLI bootstrap, OS
+setup, and Neovim checks. Selections containing `home` or `xdg` initialize their
+required Git submodules before copying. If initialization fails, only the
 submodule-backed TPM and Neovim configs are skipped; independent selected items
 continue.
 
@@ -105,11 +105,26 @@ Agentgear installation and permission management remain outside this
 repository. The migrator does not scan arbitrary projects, and the legacy
 Waypost state directory is retained.
 
-`--skip` can also be repeated and accepts `home`, `xdg`, `bin`, `ai`, or
-`serena`. It keeps the full-install tool/CLI bootstrap while omitting those
+`--skip` can also be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`,
+or `tools`. It keeps other full-install tool/CLI bootstrap while omitting those
 sections. It cannot be combined with `--only`.
 
-`install.sh` checks required CLI tools before installing configs and installs missing ones through the detected package manager when supported. Required system tools include `fd`, `fzf`, `git`, `tmux`, `jq`, `sqlite3`, `yq`, and `zsh`. Debian/Ubuntu installs the `fd-find` package and creates a `~/.local/bin/fd` compatibility link. It installs Oh My Zsh with the configured Spaceship theme, `spaceship-vi-mode`, and `zsh-autocomplete`. It also installs `lazygit` from Homebrew or a checksum-verified official release, `uv` from Astral's official installer, Bun from its official npm package, and [`mq`](https://mqlang.org), a jq-like Markdown processor. Unsupported lazygit architectures are reported and skipped without blocking config deployment. When the official Tree-sitter CLI binary is unusable, it ensures the current Rust stable toolchain and libclang before building from source.
+The `tools` section installs `fd`, [`mq`](https://mqlang.org), `yq`, and
+`codegraph`; use `./install.sh --only tools` to install it alone. Codegraph is
+installed only when usable Node.js and npm commands already exist; otherwise it
+is skipped. Debian/Ubuntu installs the `fd-find` package and creates a
+`~/.local/bin/fd` compatibility link.
+
+`install.sh` also checks required CLI tools before installing configs and
+installs missing ones through the detected package manager when supported.
+These include `curl`, `fzf`, `git`, `tmux`, `jq`, `sqlite3`, and `zsh`. It
+installs Oh My Zsh with the configured Spaceship theme, `spaceship-vi-mode`,
+and `zsh-autocomplete`. It also installs `lazygit` from Homebrew or a
+checksum-verified official release, `uv` from Astral's official installer, and
+Bun from its official npm package. Unsupported lazygit architectures are
+reported and skipped without blocking config deployment. When the official
+Tree-sitter CLI binary is unusable, it ensures the current Rust stable
+toolchain and libclang before building from source.
 
 For copied paths, including the stable shared agent assets under `~/.local/share/config_files/ai-agent`, the installer keeps the previous source snapshot under `~/.local/state/config_files/managed-copies`. Updates use that snapshot to remove files deleted from the repository, preserve target-only files and local-only modifications, restore missing managed files, and three-way merge concurrent text changes. Overlapping edits and incompatible type or mode changes are reported; `--force` backs up the target before applying the repository version.
 
@@ -142,6 +157,9 @@ Options:
 
 # Install selected configuration sections
 ./install.sh --only home,xdg
+
+# Install fd, mq, yq, and codegraph
+./install.sh --only tools
 
 # Full install except selected sections
 ./install.sh --skip xdg,serena

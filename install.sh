@@ -97,7 +97,7 @@ normalize_install_component() {
 
 is_valid_install_component() {
     case "$1" in
-        all|home|xdg|bin|ai|serena)
+        all|home|xdg|bin|ai|serena|tools)
             return 0
             ;;
         *)
@@ -118,7 +118,7 @@ add_install_component() {
     component="$(normalize_install_component "$1")"
     if [[ -z "$component" ]] || ! is_valid_install_component "$component"; then
         echo "Unknown install component: $1"
-        echo "Valid components: all, home, xdg, bin, ai, serena"
+        echo "Valid components: all, home, xdg, bin, ai, serena, tools"
         exit 1
     fi
 
@@ -164,7 +164,7 @@ add_skipped_component() {
     if [[ -z "$component" ]] || ! is_valid_install_component "$component" \
         || [[ "$component" == "all" ]]; then
         echo "Unknown skip component: $1"
-        echo "Valid components to skip: home, xdg, bin, ai, serena"
+        echo "Valid components to skip: home, xdg, bin, ai, serena, tools"
         exit 1
     fi
 
@@ -348,9 +348,9 @@ Options:
   --force           Backup and replace existing files (be careful!)
   --interactive, -i Prompt when target exists (asks: skip/backup/replace/all)
   --only PARTS      Install only selected comma-separated sections (repeatable)
-                    Sections: home, xdg, bin, ai, serena, all
+                    Sections: home, xdg, bin, ai, serena, tools, all
   --skip PARTS      Skip selected comma-separated sections (repeatable)
-                    Sections: home, xdg, bin, ai, serena
+                    Sections: home, xdg, bin, ai, serena, tools
   --no-color        Disable colored output
   --help, -h        Show this help message
 
@@ -359,7 +359,8 @@ checks. "home" and "xdg" initialize their required Git submodules first and
 continue if that fails, skipping only their submodule-backed configs. "ai"
 installs $XDG_CONFIG_HOME/ai-agent (or $HOME/.config/ai-agent) and the shared
 agent instructions used by supported clients. Install skills and their runtime
-separately.
+separately. "tools" installs fd, mq, yq, and codegraph; codegraph is skipped
+unless Node.js and npm are already available.
 --skip keeps the full-install bootstrap but omits the named sections; it
 cannot be combined with --only.
 
@@ -369,6 +370,7 @@ Examples:
   ./install.sh --force          # Replace existing configs (backs them up)
   ./install.sh --interactive    # Prompt for each conflict
   ./install.sh --only home,xdg  # Install selected config sections
+  ./install.sh --only tools     # Install fd, mq, yq, and codegraph
   ./install.sh --skip xdg,serena # Full install except selected sections
 EOF
 }
@@ -2283,7 +2285,6 @@ install_required_tools() {
         tmux
         jq
         sqlite3
-        yq
         zsh
     )
     local tool_name
@@ -3883,12 +3884,28 @@ install_tree_sitter_cli() {
     install_tree_sitter_cli_with_cargo "$required_version"
 }
 
+codegraph_is_runnable() {
+    command -v codegraph &>/dev/null \
+        && codegraph --version >/dev/null 2>&1
+}
+
 install_codegraph() {
     log_info "Checking codegraph..."
 
-    if command -v codegraph &>/dev/null; then
+    if codegraph_is_runnable; then
         log_ok "Found codegraph"
         return 0
+    fi
+
+    if ! npm_is_available_or_planned; then
+        log_warn "Skipping codegraph; usable Node.js and npm are unavailable"
+        skipped=$((skipped + 1))
+        return 0
+    fi
+
+    if command -v codegraph &>/dev/null; then
+        log_error "Found codegraph but it is not runnable; refusing to replace it"
+        return 1
     fi
 
     if ! ensure_required_command "npm"; then
@@ -3905,13 +3922,23 @@ install_codegraph() {
         return 0
     fi
 
-    if command -v codegraph &>/dev/null; then
+    if codegraph_is_runnable; then
         log_ok "Installed codegraph"
         return 0
     fi
 
-    log_error "Command still unavailable after install: codegraph"
+    log_error "Command still unusable after install: codegraph"
     return 1
+}
+
+install_tools_section() {
+    log_info "Installing tools section..."
+
+    run_best_effort "Required command: yq" ensure_required_command "yq"
+    run_best_effort "fd" install_fd
+    run_best_effort "mq" install_mq
+    run_best_effort "codegraph" install_codegraph
+    return 0
 }
 
 install_home_configs() {
@@ -4156,6 +4183,11 @@ install_selected_components() {
     local ai_migration_ready=1
 
     log_info "Installing selected sections: $(selected_components_label)"
+
+    if component_is_selected "tools"; then
+        run_best_effort "Required command: curl" ensure_required_command "curl"
+        install_tools_section
+    fi
 
     if component_is_selected "ai"; then
         if ! run_best_effort "AI migration preflight" ensure_ai_migration_ready; then
@@ -4536,12 +4568,13 @@ main() {
 
     ensure_path_contains_local_bin
 
-    run_best_effort "fd" install_fd
     run_best_effort "lazygit" install_lazygit
     run_best_effort "uv" install_uv
-    run_best_effort "mq" install_mq
     install_zsh_stack
     run_best_effort "Node.js and npm" install_nodejs_with_nvm
+    if component_is_selected "tools"; then
+        install_tools_section
+    fi
     run_best_effort "Bun" install_bun
 
     run_best_effort "Codex CLI" install_codex_cli
@@ -4554,7 +4587,6 @@ main() {
         "$ANTIGRAVITY_INSTALL_URL" "$ANTIGRAVITY_INSTALL_SHA256"
 
     run_best_effort "ast-grep" install_ast_grep
-    run_best_effort "codegraph" install_codegraph
     run_best_effort "tree-sitter CLI" install_tree_sitter_cli
 
     # Initialize only submodules required by enabled sections when skipping.
