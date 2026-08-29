@@ -93,6 +93,25 @@ test("migration retires legacy Windows adwf launchers", () => {
   }
 });
 
+test("migration preserves externally managed Windows adwf launchers", () => {
+  const item = fixture();
+  const binDir = path.join(item.home, ".local", "bin");
+  const cmd = path.join(binDir, "adwf.cmd");
+  const ps1 = path.join(binDir, "adwf.ps1");
+  try {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(cmd, 'pwsh -File "%SCRIPT_DIR%adwf.ps1" %*\n');
+    fs.writeFileSync(ps1, '$AgentgearRoot = Split-Path -Parent $PSCommandPath\n');
+
+    run(item);
+
+    assert.equal(pathExists(cmd), true);
+    assert.equal(pathExists(ps1), true);
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
 test("migration replaces verified links and preserves policy and profile state", t => {
   if (process.platform === "win32") return t.skip("POSIX legacy links only");
   const item = fixture();

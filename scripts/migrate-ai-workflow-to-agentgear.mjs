@@ -33,7 +33,11 @@ const LEGACY_HELPERS = [
   {
     name: "adwf.cmd",
     relativePath: "bin/adwf.cmd",
-    contentPattern: /adwf\.ps1/i
+    contentPattern: /adwf\.ps1/i,
+    companion: {
+      name: "adwf.ps1",
+      contentPattern: /skills[\\/]+agent-deck-workflow[\\/]+scripts/
+    }
   },
   {
     name: "adwf.ps1",
@@ -346,7 +350,15 @@ function scanLegacyHelpers(plan, paths) {
     }
 
     const info = regularFileInfo(filePath);
-    if (info && helper.contentPattern?.test(fs.readFileSync(filePath, "utf8"))) {
+    const contentMatches = info
+      && helper.contentPattern?.test(fs.readFileSync(filePath, "utf8"));
+    let companionMatches = true;
+    if (helper.companion) {
+      const companionPath = path.join(paths.home, ".local", "bin", helper.companion.name);
+      companionMatches = regularFileInfo(companionPath)
+        && helper.companion.contentPattern.test(fs.readFileSync(companionPath, "utf8"));
+    }
+    if (contentMatches && companionMatches) {
       addAction(plan, { type: "remove-file", filePath });
       continue;
     }
