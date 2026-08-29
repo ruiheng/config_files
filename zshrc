@@ -1,26 +1,25 @@
-function zle-line-init zle-keymap-select {
-	RPS1="${${KEYMAP/vicmd/-- NORMAL --}/(main|viins)/-- INSERT --}"
-	RPS2="$RPS1"
-	zle reset-prompt
-}
-zle -N zle-line-init
-zle -N zle-keymap-select
+export ZSH="$HOME/.oh-my-zsh"
+ZSH_THEME="spaceship"
+bindkey -v
+source "$ZSH/custom/plugins/zsh-autocomplete/zsh-autocomplete.plugin.zsh"
 
-terminfo_down_sc=$terminfo[cud1]$terminfo[cuu1]$terminfo[sc]$terminfo[cud1]
-function zle-line-init zle-keymap-select {
-	PS1_2="${${KEYMAP/vicmd/-- NORMAL --}/(main|viins)/-- INSERT --}"
-	PS1="%{$terminfo_down_sc$PS1_2$terminfo[rc]%}%~ %# "
-	zle reset-prompt
-}
-preexec () { print -rn -- $terminfo[el]; }
-
-set -o vi
-
-autoload -U compinit
-compinit
-
-# for GIT
-if [ -r "$HOME/.git-completion.sh" ]; then
-    source "$HOME/.git-completion.sh"
+export NVM_DIR="$HOME/.nvm"
+if [ -s "$NVM_DIR/nvm.sh" ]; then
+    if command -v node >/dev/null 2>&1 && node --version >/dev/null 2>&1 \
+        && command -v npm >/dev/null 2>&1 && npm --version >/dev/null 2>&1; then
+        source "$NVM_DIR/nvm.sh" --no-use
+    else
+        source "$NVM_DIR/nvm.sh"
+    fi
 fi
-#PS1='[%n@%m %c$(__git_ps1 " (%s)")]\$ '
+
+plugins=(git fzf spaceship-vi-mode)
+source "$ZSH/oh-my-zsh.sh"
+
+SPACESHIP_PROMPT_ORDER=(${SPACESHIP_PROMPT_ORDER:#char} vi_mode char)
+spaceship_vi_mode_enable
+
+# Clean PATH after all tool initializers have run.
+typeset -U path PATH
+path=("$HOME/.local/bin" ${path:#/usr/local/games})
+path=(${path:#/usr/games})

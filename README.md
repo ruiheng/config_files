@@ -4,63 +4,161 @@ Personal configuration files collection with one-command installation for new ma
 
 ## Quick Start
 
-```cmd
-:: Clone the repository
-git clone <your-repo-url> %USERPROFILE%\config_files
-cd %USERPROFILE%\config_files
+### Linux/macOS/WSL
+
+```bash
+# Clone the repository
+git clone <your-repo-url> ~/config_files
+cd ~/config_files
+
+# Preview changes without applying
+./install.sh --dry-run
+
+# Execute installation (copies configs and creates shared links)
+./install.sh
 ```
 
-Use the PowerShell installer:
+### Windows
 
 ```powershell
+git clone <your-repo-url> $HOME\config_files
+Set-Location $HOME\config_files
 .\install.ps1 -DryRun
 .\install.ps1
 ```
 
-On Linux/macOS/WSL, install the shared AI workflow entrypoint:
+See [WINDOWS.md](./WINDOWS.md) for migration and platform details.
+
+## Installation Scripts
+
+Two installers are provided for different platforms:
+
+- **`install.sh`** - For Linux, macOS, and WSL (Bash)
+- **`install.ps1`** - For Windows (PowerShell)
+
+`install.sh` copies ordinary configuration files so installed configs do not depend on the repository location. Shared agent instructions and modules are copied to `~/.local/share/config_files/ai-agent` and linked from there when multiple agents need the same files. `install.ps1` keeps its Windows-specific link behavior.
+
+### Linux/macOS/WSL (install.sh)
 
 ```bash
-./install.sh --dry-run
-./install.sh
-```
-
-See [`WINDOWS.md`](./WINDOWS.md) for the Windows compatibility model and AI workflow prerequisites.
-
-**Note for Windows**: The installer prefers symbolic links. If Windows blocks them, it falls back to directory junctions and file hardlinks, which normally work without Administrator privileges.
-
-## Installation Script
-
-The supported installer is:
-
-- **`install.ps1`** - For Windows PowerShell, including AI-agent configs and skills
-- **`install.sh`** - For POSIX shells, installing `~/.config/ai-agent` and `~/.local/bin/adwf`
-
-It links this repository to the proper system locations.
-
-```powershell
-.\install.ps1 [OPTIONS]
+./install.sh [OPTIONS]
 
 Options:
-  -DryRun       Preview changes without applying
-  -Force        Backup and replace existing files
-  -Interactive  Prompt when target exists
-  -BinDir       Directory for command shims such as adwf.cmd (default: ~/.local/bin)
+  --dry-run         Preview changes without applying
+  --force           Backup and replace existing files
+  --interactive, -i Prompt when target exists (asks: skip/backup/replace/all)
+  --only PARTS      Install only selected comma-separated sections
+  --skip PARTS      Skip selected comma-separated sections
+  --no-color        Disable colored output
+  --help, -h        Show help message
 ```
+
+`--only` can be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`,
+`tools`, or `all`. Partial selections skip unrelated tool/CLI bootstrap, OS
+setup, and Neovim checks. Selections containing `home` or `xdg` initialize their
+required Git submodules before copying. If initialization fails, only the
+submodule-backed TPM and Neovim configs are skipped; independent selected items
+continue.
+
+`ai` updates `$XDG_CONFIG_HOME/ai-agent` (or `$HOME/.config/ai-agent`), the
+shared snapshot at `$XDG_DATA_HOME/config_files/ai-agent` (or
+`$HOME/.local/share/config_files/ai-agent`), and client links for the shared
+instructions. This repository does not install skills, workflow runtime, or
+workflow permissions.
+
+For an installation that predates the workflow extraction, manage Agentgear
+independently using the method appropriate for that environment. Run the
+Config Files-owned JavaScript migrator before updating this snapshot:
+
+```bash
+node scripts/migrate-ai-workflow-to-agentgear.mjs --dry-run
+node scripts/migrate-ai-workflow-to-agentgear.mjs
+```
+
+The migrator preflights every recognized legacy link, retires only Config
+Files-owned artifacts, and rolls back if a local migration operation fails. It
+never installs, updates, checks, or invokes Agentgear. It also materializes
+known Codex and Gemini policy links before their old sources are removed. Do not run
+`./install.sh --only ai` or `install.ps1` until the migration succeeds.
+The installer enforces this ordering before any AI config or snapshot update.
+Local or unsupported skills are never retired automatically; relocate them to
+a user-owned skill directory before retrying the migration.
+
+The migrator moves
+`${XDG_CONFIG_HOME:-$HOME/.config}/ai-agent/config/tool-profiles.local.toml`
+to Agentgear's equivalent path when it is absent, then retires the legacy
+source. If both profiles are identical, it only retires the duplicate source.
+If they differ, it stops without changing either file; merge deliberately into
+the Agentgear destination, then remove the legacy source or make both files
+identical before retrying.
+
+Agentgear installation and permission management remain outside this
+repository. The migrator does not scan arbitrary projects, and the legacy
+Waypost state directory is retained.
+
+`--skip` can also be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`,
+or `tools`. It keeps other full-install tool/CLI bootstrap while omitting those
+sections. It cannot be combined with `--only`.
+
+The `tools` section installs `fd`, [`mq`](https://mqlang.org), `yq`, and
+`codegraph`; use `./install.sh --only tools` to install it alone. Codegraph is
+installed only when usable Node.js and npm commands already exist; otherwise it
+is skipped. Debian/Ubuntu installs the `fd-find` package and creates a
+`~/.local/bin/fd` compatibility link.
+
+`install.sh` also checks required CLI tools before installing configs and
+installs missing ones through the detected package manager when supported.
+These include `curl`, `fzf`, `git`, `tmux`, `jq`, `sqlite3`, and `zsh`. It
+installs Oh My Zsh with the configured Spaceship theme, `spaceship-vi-mode`,
+and `zsh-autocomplete`. It also installs `lazygit` from Homebrew or a
+checksum-verified official release, `uv` from Astral's official installer, and
+Bun from its official npm package. Unsupported lazygit architectures are
+reported and skipped without blocking config deployment. When the official
+Tree-sitter CLI binary is unusable, it ensures the current Rust stable
+toolchain and libclang before building from source.
+
+For copied paths, including the stable shared agent assets under `~/.local/share/config_files/ai-agent`, the installer keeps the previous source snapshot under `~/.local/state/config_files/managed-copies`. Updates use that snapshot to remove files deleted from the repository, preserve target-only files and local-only modifications, restore missing managed files, and three-way merge concurrent text changes. Overlapping edits and incompatible type or mode changes are reported; `--force` backs up the target before applying the repository version.
+
+### Windows (install.ps1)
+
+```powershell
+.\install.ps1 [-DryRun] [-Force] [-Interactive]
+
+Options:
+  -DryRun      Preview changes without applying
+  -Force       Backup and replace existing files
+  -Interactive Prompt when target exists
+```
+
+The legacy `-BinDir` parameter remains accepted but is ignored. Workflow
+runtime is managed outside this repository.
 
 ### Examples
 
-```powershell
+```bash
+# Standard installation (recommended)
+./install.sh
+
 # Preview changes
-.\install.ps1 -DryRun
+./install.sh --dry-run
 
 # Force replace existing configs (backs them up automatically)
-.\install.ps1 -Force
+./install.sh --force
 
 # Interactive mode - prompt for each conflict
-.\install.ps1 -Interactive
+./install.sh --interactive
 
-# Install command shims somewhere else
-.\install.ps1 -BinDir "$env:USERPROFILE\bin"
+# Install selected configuration sections
+./install.sh --only home,xdg
+
+# Install fd, mq, yq, and codegraph
+./install.sh --only tools
+
+# Full install except selected sections
+./install.sh --skip xdg,serena
+
+# No color output (for scripts or logging)
+./install.sh --no-color
 ```
 
 ## Configuration Structure
@@ -78,39 +176,51 @@ Options:
 
 ### XDG Config Directory (`~/.config/` or `%LOCALAPPDATA%`)
 
+#### Linux/macOS/WSL
+
+| Source | Target | Description |
+|--------|--------|-------------|
+| `nvim/` | `~/.config/nvim` | Neovim configuration |
+| `i3/` | `~/.config/i3` | i3 window manager config |
+| `niri/` | `~/.config/niri` | Niri window manager config |
+| `sway/` | `~/.config/sway` | Sway window manager config |
+| `waybar/` | `~/.config/waybar` | Waybar status bar config |
+| `ranger/` | `~/.config/ranger` | Ranger file manager config |
+| `systemd/` | `~/.config/systemd` | Systemd user services |
+| `ai-agent/` | `~/.config/ai-agent` | AI Agent configuration |
+| `grc/` | `~/.config/grc` | GRC colorizer configuration |
+| `fourmolu.yaml` | `~/.config/fourmolu.yaml` | Haskell formatter config |
+
+The i3, niri, sway, waybar, and systemd paths are Linux-only. `install.sh` reports them as skipped on macOS and WSL without failing the installation.
+
 #### Windows
 
 | Source | Target | Description |
 |--------|--------|-------------|
 | `nvim/` | `%LOCALAPPDATA%\nvim` | Neovim configuration |
 | `gitconfig.win` | `%USERPROFILE%\.gitconfig` | Git configuration |
-| `ai-agent/` | `%USERPROFILE%\.config\ai-agent` | AI Agent shared configuration |
 
 ### Claude Code Configuration
 
 | Source | Target | Description |
 |--------|--------|-------------|
 | `ai-agent/CLAUDE.md` | `~/.claude/CLAUDE.md` | Claude Code main config |
-| `ai-agent/skills/<skill>/` | `~/.claude/skills/<skill>/` | **Each skill linked individually** |
-
-**Note**: Claude Code requires each skill to be linked individually, not the entire skills directory. The script automatically creates separate symlinks for each subdirectory in `ai-agent/skills/`.
-
-### Codex Configuration
-
-| Source | Target | Description |
-|--------|--------|-------------|
-| `ai-agent/skills/<skill>/` | `~/.codex/skills/<skill>/` | **Each skill linked individually** |
-
-**Note**: Codex skills are linked individually for reliability. If `~/.codex/skills` is currently a symlink, run `.\install.ps1 -Interactive` or `.\install.ps1 -Force` once to migrate it to a real directory and then link each skill.
+| `ai-agent/modules/` | `~/.claude/modules/` | Shared instruction modules |
+| `ai-agent/claude/statusline-command.sh` | `~/.claude/statusline-command.sh` | Claude status line command |
 
 ### Gemini CLI Configuration
 
 | Source | Target | Description |
 |--------|--------|-------------|
 | `ai-agent/GEMINI.md` | `~/.gemini/GEMINI.md` | Gemini CLI main config |
-| `ai-agent/skills/<skill>/` | `~/.agents/skills/<skill>/` or `~/.gemini/skills/<skill>/` | **Linked individually (path depends on environment)** |
+| `ai-agent/modules/` | `~/.gemini/modules/` | Shared instruction modules |
 
-**Note**: If `~/.agents/skills` exists, installer uses it as the shared Gemini skills path and skips `~/.gemini/skills` to avoid duplicate skill conflict warnings. If `~/.agents/skills` does not exist, installer links skills under `~/.gemini/skills`.
+### OpenCode Configuration
+
+| Source | Target | Description |
+|--------|--------|-------------|
+| `ai-agent/AGENTS.md` | `~/.config/opencode/AGENTS.md` | OpenCode main config |
+| `ai-agent/modules/` | `~/.config/opencode/modules/` | Shared instruction modules |
 
 ### Other Special Configurations
 
@@ -126,7 +236,7 @@ Neovim configuration uses [lazy.nvim](https://github.com/folke/lazy.nvim) as the
 ### First-time Setup
 
 1. Ensure Neovim 0.9+ is installed
-2. Run `.\install.ps1` to link the configuration
+2. Run `./install.sh` to install the configuration
 3. On first Neovim start, lazy.nvim will automatically install all plugins
 
 ```bash
@@ -146,24 +256,26 @@ ln -s /opt/nvim-linux-x86_64/bin/nvim ~/.local/bin/nvim
 - Use `:Lazy` to open the plugin manager
 - Use `:Mason` to manage LSP servers
 
+## OS Support
+
+The scripts automatically detect the OS and apply appropriate configurations:
+
+- **Linux**: Full support for all configurations (via `install.sh`)
+- **macOS**: Cross-platform shell, editor, and agent configs; Linux desktop and systemd paths are skipped (via `install.sh`)
+- **WSL**: Cross-platform shell, editor, and agent configs; Linux desktop and systemd paths are skipped (via `install.sh`)
+- **Windows**: Git, Neovim, and shared AI instructions (via `install.ps1`)
+
 ## Windows Notes
 
-1. **Link Creation**: The installer prefers symbolic links, then falls back to directory junctions and file hardlinks when symlink creation is blocked.
-
-2. **AI Workflow Commands**:
-   - `jq` is installed automatically with `winget` when missing.
-   - Missing `agent-mailbox` or `agent-deck` is reported as a warning; install them before using full workflow automation.
-   - If `agent-mailbox` exists, the installer configures the `agent_mailbox` MCP server for installed Claude/Codex/Gemini CLIs.
-
-3. **Workflow Entry Point**: Skills call workflow helpers through `adwf <command>`. The installers place `adwf` plus Windows `adwf.cmd`/`adwf.ps1` shims in the selected command shim directory. Node-backed `adwf` commands run natively on Windows/Linux/macOS; remaining legacy Bash-backed commands need Git Bash or MSYS2 on native Windows until migrated.
-
-4. **Neovim on Windows**: Neovim config is linked to `%LOCALAPPDATA%\nvim` (usually `C:\Users\<username>\AppData\Local\nvim`)
+The PowerShell installer prefers symbolic links and falls back to junctions or
+hardlinks. It also enforces the workflow-extraction migration before updating
+AI config. See [WINDOWS.md](./WINDOWS.md).
 
 ## Notes
 
 ### General
 
-1. **No Overwrite by Default**: If a file already exists at the target and is not one of the installer's managed links, the script will skip it and report. Use `--force` to backup and replace, or `--interactive` to be prompted for each conflict.
+1. **Unmanaged Targets Are Preserved**: Existing unmanaged paths are skipped by default. Previously installed managed copies, including `~/.zshrc`, are updated with the three-way merge rules described above.
 
 ### Local Overrides
 
@@ -171,23 +283,8 @@ Keep shared defaults in the repository and put machine-specific values in local 
 
 - Git loads `~/.gitconfig.local` after [`gitconfig.unix`](./gitconfig.unix). A sample is provided at [`gitconfig.local.example`](./gitconfig.local.example).
 - Coc can merge [`nvim/coc-settings.json`](./nvim/coc-settings.json) with an ignored local file at [`nvim/coc-settings.local.json`](./nvim/coc-settings.local.example.json). This is useful for per-machine proxies or other local-only settings.
-- AI workflow tool defaults live in [`ai-agent/config/tool-profiles.toml`](./ai-agent/config/tool-profiles.toml). Override roles or candidate commands locally with `~/.config/ai-agent/config/tool-profiles.local.toml`; add `tool-profiles.local.toml` in the current working directory for project-specific overrides. Current-directory overrides win.
 
-Example:
-
-```toml
-[roles]
-reviewer = 'reviewer_local'
-
-[profiles.reviewer_local]
-strategy = 'ordered'
-candidates = [
-  'codex --model gpt-5.5 -c model_reasoning_effort=medium --ask-for-approval on-request',
-  'claude --model sonnet --permission-mode acceptEdits',
-]
-```
-
-2. **Interactive Mode**: Use `--interactive` (or `-i`) to be prompted when a target exists:
+1. **Interactive Mode**: Use `--interactive` (or `-i`) to be prompted when a target exists:
    - `[s]kip` - Skip this file (default)
    - `[b]ackup` - Backup and replace this file
    - `[f]orce` - Replace without backup
@@ -196,26 +293,18 @@ candidates = [
    - `[F]orce all` - Replace all without backup
    - `[c]ancel` - Cancel installation
 
-3. **Backup**: When using `--force` or choosing backup in interactive mode, original files are backed up as `<filename>.backup.<timestamp>`
+2. **Backup**: When using `--force` or choosing backup in interactive mode, original files are backed up as `<filename>.backup.<timestamp>`
 
-4. **Links**: On Windows, links may be symbolic links, directory junctions, or file hardlinks depending on available permissions.
-
-### Windows-Specific Notes
-
-1. **Link Creation**: `install.ps1` prefers symlinks, but falls back to junctions and hardlinks so normal user shells can install configs.
-
-2. **Windows Installer Scope**: Use `install.ps1` for AI-agent configs and skills. Most other tools (i3, sway, tmux, etc.) are Unix-specific.
-
-3. **Neovim Location**: On Windows, Neovim config goes to `%LOCALAPPDATA%\nvim` (e.g., `C:\Users\<username>\AppData\Local\nvim`)
+3. **Stable Install Paths**: Ordinary configs are copied to their runtime locations. Necessary shared-agent symlinks point to `~/.local/share/config_files`, not to the repository checkout.
 
 ## Manual Management
 
-If you need to create links manually:
+If you need to install ordinary configs manually, copy them so runtime behavior does not depend on the repository location:
 
 ```bash
-# Link a directory
-ln -s ~/config_files/nvim ~/.config/nvim
+# Copy a directory
+cp -pPR ~/config_files/nvim ~/.config/nvim
 
-# Link a single file
-ln -s ~/config_files/bashrc ~/.bashrc
+# Copy a single file
+cp -p ~/config_files/bashrc ~/.bashrc
 ```

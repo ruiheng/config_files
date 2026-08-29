@@ -1,16 +1,12 @@
 # Claude Code Configuration
 
-This directory contains Claude Code specific configuration files.
+This directory contains Claude Code-specific configuration files.
 
 ## Files
 
-### `settings.local.json`
-Local settings template containing:
-- Workflow automation approval allowlist
-- Agent-deck integration permissions
-
 ### `statusline-command.sh`
 Custom status line script that displays:
+
 - Current directory name (cyan)
 - Git branch with status:
   - Green: clean working tree
@@ -26,22 +22,21 @@ The status line is inspired by the Spaceship ZSH theme and provides consistent v
 Run the main installation script from the repository root:
 
 ```bash
-./install.sh
+./install.sh --only ai
 ```
 
 This will:
+
 1. Link `CLAUDE.md` and `modules/` for global instructions
-2. Link skills individually to `~/.claude/skills/`
-3. Link `settings.local.json` for permissions
-4. Link `statusline-command.sh` for custom status line
+2. Link `statusline-command.sh` for the custom status line
 
 ## Manual Setup
 
 If you need to set up manually:
 
 ```bash
-# Link statusline script
-ln -s ~/config_files/ai-agent/claude/statusline-command.sh ~/.claude/statusline-command.sh
+# Copy the statusline script to its runtime location
+cp -p ~/config_files/ai-agent/claude/statusline-command.sh ~/.claude/statusline-command.sh
 
 # Ensure it's executable
 chmod +x ~/.claude/statusline-command.sh

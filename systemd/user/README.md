@@ -1,10 +1,13 @@
 # Systemd user units
 
-## Install cliphist service
+## Install clipboard services
 
 ```bash
-mkdir -p ~/.config/systemd/user
-ln -s /home/ruiheng/config_files/nvim/systemd/user/cliphist.service ~/.config/systemd/user/cliphist.service
+./install.sh
 systemctl --user daemon-reload
+systemctl --user disable --now clipboard-sync.service
 systemctl --user enable --now cliphist.service
+systemctl --user enable --now x11-wayland-clipboard-bridge.service
 ```
+
+The installer copies the units to `~/.config/systemd/user` and the bridge executable to `~/.local/bin`. These services are skipped on macOS and WSL.

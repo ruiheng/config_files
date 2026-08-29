@@ -17,6 +17,7 @@ nvim.log
 *.pyc
 *.pyo
 *.pyd
+__pycache__/
 *.a
 
 # Packages #
@@ -45,15 +46,14 @@ ehthumbs.db
 Thumbs.db
 
 
-# AI agents and related
-.claude
-.codex
-.gemini
-.serena
+# Agent-generated local data
+.codegraph/
+.superpowers/
+.screenshots/
+.worktrees/
+.agent-worktrees/
 
-# my workflow
-delegate-task-*.md
-review-request-*.md
+# Agent workflow temporary/local overrides
 .agent-artifacts/
 tool-profiles.local.toml
 
