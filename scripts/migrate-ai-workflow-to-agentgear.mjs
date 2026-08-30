@@ -36,6 +36,7 @@ const LEGACY_HELPERS = [
     contentPattern: /adwf\.ps1/i,
     companion: {
       name: "adwf.ps1",
+      relativePath: "bin/adwf.ps1",
       contentPattern: /skills[\\/]+agent-deck-workflow[\\/]+scripts/
     }
   },
@@ -336,30 +337,44 @@ function scanLegacySkillRoot(plan, paths, root) {
   }
 }
 
+function matchLegacyHelper(paths, filePath, helper) {
+  const source = matchingLinkSource(filePath, sourceCandidates(paths, helper.relativePath));
+  if (source) return { type: "link", source };
+
+  const info = regularFileInfo(filePath);
+  if (info && helper.contentPattern?.test(fs.readFileSync(filePath, "utf8"))) {
+    return { type: "file" };
+  }
+  return null;
+}
+
+function addLegacyHelperAction(plan, paths, filePath, helper, match) {
+  if (match.type === "link") {
+    addLegacyLinkAction(plan, paths, {
+      filePath,
+      relativePath: helper.relativePath,
+      source: match.source
+    });
+  } else {
+    addAction(plan, { type: "remove-file", filePath });
+  }
+}
+
 function scanLegacyHelpers(plan, paths) {
   for (const helper of LEGACY_HELPERS) {
     const filePath = path.join(paths.home, ".local", "bin", helper.name);
-    const source = matchingLinkSource(filePath, sourceCandidates(paths, helper.relativePath));
-    if (source) {
-      addLegacyLinkAction(plan, paths, {
-        filePath,
-        relativePath: helper.relativePath,
-        source
-      });
-      continue;
+    const match = matchLegacyHelper(paths, filePath, helper);
+    if (match?.type === "file" && helper.companion) {
+      const companionPath = path.join(paths.home, ".local", "bin", helper.companion.name);
+      const companionMatch = matchLegacyHelper(paths, companionPath, helper.companion);
+      if (!companionMatch) {
+        blockUnverifiedCheckout(plan, filePath, ["skills", "bin"]);
+        continue;
+      }
     }
 
-    const info = regularFileInfo(filePath);
-    const contentMatches = info
-      && helper.contentPattern?.test(fs.readFileSync(filePath, "utf8"));
-    let companionMatches = true;
-    if (helper.companion) {
-      const companionPath = path.join(paths.home, ".local", "bin", helper.companion.name);
-      companionMatches = regularFileInfo(companionPath)
-        && helper.companion.contentPattern.test(fs.readFileSync(companionPath, "utf8"));
-    }
-    if (contentMatches && companionMatches) {
-      addAction(plan, { type: "remove-file", filePath });
+    if (match) {
+      addLegacyHelperAction(plan, paths, filePath, helper, match);
       continue;
     }
 

@@ -93,6 +93,32 @@ test("migration retires legacy Windows adwf launchers", () => {
   }
 });
 
+test("migration retires a legacy CMD with a verified linked PS1 companion", () => {
+  const item = fixture();
+  const binDir = path.join(item.home, ".local", "bin");
+  const cmd = path.join(binDir, "adwf.cmd");
+  const ps1 = path.join(binDir, "adwf.ps1");
+  const source = path.join(item.repositoryRoot, "ai-agent", "bin", "adwf.ps1");
+  try {
+    fs.mkdirSync(source, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(cmd, 'pwsh -File "%SCRIPT_DIR%adwf.ps1" %*\n');
+    link(source, ps1, process.platform === "win32" ? "junction" : "dir");
+    fs.rmSync(source, { recursive: true, force: true });
+
+    run(item);
+
+    assert.equal(pathExists(cmd), false);
+    assert.equal(pathExists(ps1), false);
+    assert.doesNotThrow(() => checkMigrationComplete({
+      env: item.env,
+      repositoryRoot: item.repositoryRoot
+    }));
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
 test("migration preserves externally managed Windows adwf launchers", () => {
   const item = fixture();
   const binDir = path.join(item.home, ".local", "bin");
