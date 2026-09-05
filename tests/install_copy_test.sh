@@ -265,7 +265,7 @@ test_required_tools_check_every_item_best_effort() {
             failed=0
             ensure_required_command() {
                 printf "%s\n" "$1" >> "$ACTION_LOG"
-                [[ "$1" != "git" && "$1" != "yq" ]]
+                [[ "$1" != "git" && "$1" != "sqlite3" ]]
             }
             install_required_tools
             [[ $failed -eq 2 ]]
@@ -278,7 +278,9 @@ test_required_tools_check_every_item_best_effort() {
         || fail_test "required tool checks did not reach the final item"
     grep -Fqx "sqlite3" "$case_dir/actions" \
         || fail_test "required tool checks omitted sqlite3"
-    [[ "$(wc -l < "$case_dir/actions")" -eq 8 ]] \
+    ! grep -Fqx "yq" "$case_dir/actions" \
+        || fail_test "base required tool checks included the tools section"
+    [[ "$(wc -l < "$case_dir/actions")" -eq 7 ]] \
         || fail_test "required tool checks did not attempt every item"
 }
 
@@ -649,6 +651,7 @@ test_full_ai_preflight_blocks_all_ai_writes() {
             print_banner() { :; }
             print_summary() { :; }
             install_required_tools() { :; }
+            install_tools_section() { :; }
             ensure_path_contains_local_bin() { :; }
             install_fd() { :; }
             install_lazygit() { :; }
@@ -726,6 +729,7 @@ test_full_ai_config_failure_blocks_snapshot_and_clients() {
             print_banner() { :; }
             print_summary() { :; }
             install_required_tools() { :; }
+            install_tools_section() { :; }
             ensure_path_contains_local_bin() { :; }
             install_fd() { :; }
             install_lazygit() { :; }
@@ -926,7 +930,7 @@ test_bashrc_preserves_ambient_node_when_loading_nvm() {
 }
 
 test_component_selection_parsing() {
-    parse_args --only "home, ai" --only serena
+    parse_args --only "home, ai" --only serena,tools
 
     [[ $INSTALL_ALL -eq 0 ]] \
         || fail_test "--only did not enable selective installation"
@@ -936,6 +940,8 @@ test_component_selection_parsing() {
         || fail_test "--only did not select ai"
     component_is_selected "serena" \
         || fail_test "repeated --only did not select serena"
+    component_is_selected "tools" \
+        || fail_test "repeated --only did not select tools"
     ! component_is_selected "xdg" \
         || fail_test "unselected component was treated as selected"
 
@@ -951,7 +957,7 @@ test_component_selection_parsing() {
 }
 
 test_component_skip_parsing() {
-    parse_args --skip "xdg, ai" --skip serena
+    parse_args --skip "xdg, ai" --skip serena,tools
 
     [[ $INSTALL_ALL -eq 1 ]] \
         || fail_test "--skip unexpectedly changed full-install mode"
@@ -965,7 +971,9 @@ test_component_skip_parsing() {
         || fail_test "--skip did not disable AI config"
     ! component_is_selected "serena" \
         || fail_test "repeated --skip did not disable serena"
-    [[ "$(skipped_components_label)" == "xdg,ai,serena" ]] \
+    ! component_is_selected "tools" \
+        || fail_test "repeated --skip did not disable tools"
+    [[ "$(skipped_components_label)" == "xdg,ai,serena,tools" ]] \
         || fail_test "--skip label was incorrect"
 
     parse_args --skip ai
@@ -985,6 +993,62 @@ test_skip_rejects_only_and_all() {
     fi
 }
 
+test_tools_section_installs_only_its_members_and_dependencies() {
+    local case_dir="$TEST_ROOT/tools-only-members"
+    local events
+
+    mkdir -p "$case_dir/home"
+    events="$(
+        HOME="$case_dir/home" SHELL=/bin/bash bash -c '
+            source "$1/install.sh"
+            events=""
+            print_banner() { :; }
+            print_summary() { :; }
+            ensure_path_contains_local_bin() { :; }
+            init_selected_submodules() { :; }
+            ensure_required_command() { events="${events}$1 "; }
+            install_fd() { events="${events}fd "; }
+            install_mq() { events="${events}mq "; }
+            install_codegraph() { events="${events}codegraph "; }
+            install_home_configs() { events="${events}home "; }
+            install_xdg_configs() { events="${events}xdg "; }
+            install_local_bin_helpers() { events="${events}bin "; }
+            install_serena_config() { events="${events}serena "; }
+            main --only tools >/dev/null
+            printf "%s\\n" "$events"
+        ' _ "$REPO_ROOT"
+    )" || fail_test "tools-only installation failed"
+
+    [[ "$events" == "curl yq fd mq codegraph " ]] \
+        || fail_test "tools-only installation ran unexpected actions: $events"
+}
+
+test_codegraph_skips_when_node_and_npm_are_missing() {
+    local case_dir="$TEST_ROOT/codegraph-no-node"
+    local output
+
+    mkdir -p "$case_dir/home"
+    output="$(
+        HOME="$case_dir/home" PATH=/usr/bin:/bin bash -c '
+            source "$1/install.sh"
+            USE_COLOR=0
+            RED=""; GREEN=""; YELLOW=""; BLUE=""; NC=""
+            events=""
+            codegraph_is_runnable() { return 1; }
+            npm_is_available_or_planned() { return 1; }
+            install_nodejs_with_nvm() { events="${events}node "; }
+            npm_global_run() { events="${events}npm-$1-$2 "; }
+            install_codegraph
+            printf "events=%s|skipped=%s\\n" "$events" "$skipped"
+        ' _ "$REPO_ROOT"
+    )" || fail_test "codegraph did not skip without Node.js/npm"
+
+    [[ "$output" == *"Skipping codegraph; usable Node.js and npm are unavailable"* ]] \
+        || fail_test "codegraph skip was not reported"
+    [[ "$output" == *"events=|skipped=1"* ]] \
+        || fail_test "codegraph tried to bootstrap without Node.js/npm: $output"
+}
+
 test_full_skip_omits_selected_sections() {
     local events
 
@@ -995,6 +1059,7 @@ test_full_skip_omits_selected_sections() {
             print_banner() { :; }
             print_summary() { :; }
             install_required_tools() { :; }
+            install_tools_section() { :; }
             ensure_path_contains_local_bin() { :; }
             install_fd() { :; }
             install_lazygit() { :; }
@@ -1037,6 +1102,7 @@ test_full_skip_ai_omits_ai_configuration() {
             print_banner() { :; }
             print_summary() { :; }
             install_required_tools() { :; }
+            install_tools_section() { :; }
             ensure_path_contains_local_bin() { :; }
             install_fd() { :; }
             install_lazygit() { :; }
@@ -1083,6 +1149,7 @@ test_full_skip_xdg_keeps_ai_agent_config() {
             print_banner() { :; }
             print_summary() { :; }
             install_required_tools() { :; }
+            install_tools_section() { :; }
             ensure_path_contains_local_bin() { :; }
             install_fd() { :; }
             install_lazygit() { :; }
@@ -3364,6 +3431,8 @@ test_bashrc_preserves_ambient_node_when_loading_nvm
 test_component_selection_parsing
 test_component_skip_parsing
 test_skip_rejects_only_and_all
+test_tools_section_installs_only_its_members_and_dependencies
+test_codegraph_skips_when_node_and_npm_are_missing
 test_full_skip_omits_selected_sections
 test_full_skip_ai_omits_ai_configuration
 test_full_skip_xdg_keeps_ai_agent_config

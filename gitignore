@@ -47,6 +47,8 @@ Thumbs.db
 
 
 # Agent-generated local data
+.codegraph/
+.superpowers/
 .screenshots/
 .worktrees/
 .agent-worktrees/
