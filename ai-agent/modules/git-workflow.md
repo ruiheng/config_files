@@ -2,6 +2,8 @@
 
 ## Commit Style
 
+The Git repository may be outside the workspace; run its Git commands outside the sandbox.
+
 Before committing, always review your changes using `git status` and `git diff`. Only stage and commit changes that are directly related to the work at hand. If you have unrelated changes, split them into separate commits. Prioritize committing general-purpose infrastructure and utility code first.
 Never run git index-writing commands in parallel; keep `git add`, `git commit`, and similar writes strictly serialized.
 

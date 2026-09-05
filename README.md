@@ -211,6 +211,13 @@ The i3, niri, sway, waybar, and systemd paths are Linux-only. `install.sh` repor
 | `ai-agent/AGENTS.md` | `~/.config/opencode/AGENTS.md` | OpenCode main config |
 | `ai-agent/modules/` | `~/.config/opencode/modules/` | Shared instruction modules |
 
+### Codex CLI Configuration
+
+| Source | Target | Description |
+|--------|--------|-------------|
+| `ai-agent/AGENTS.md` | `~/.codex/AGENTS.md` | Codex CLI main config |
+| `ai-agent/modules/` | `~/.codex/modules/` | Shared instruction modules |
+
 ### Other Special Configurations
 
 | Source | Target | Description |

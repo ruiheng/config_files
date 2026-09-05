@@ -4103,6 +4103,24 @@ install_opencode_config() {
     link_shared_ai_agent_item "modules" "$opencode_dir/modules"
 }
 
+install_codex_config() {
+    log_info "Installing Codex CLI config..."
+
+    local codex_dir="$HOME/.codex"
+
+    if [[ ! -d "$codex_dir" ]]; then
+        if [[ $DRY_RUN -eq 1 ]]; then
+            log_dry "Would create directory: $codex_dir"
+        else
+            mkdir -p "$codex_dir"
+            log_info "Created directory: $codex_dir"
+        fi
+    fi
+
+    link_shared_ai_agent_item "AGENTS.md" "$codex_dir/AGENTS.md"
+    link_shared_ai_agent_item "modules" "$codex_dir/modules"
+}
+
 install_snapshot_dependent_ai_configs() {
     if ! component_is_selected "ai"; then
         return 0
@@ -4123,6 +4141,7 @@ install_snapshot_dependent_ai_configs() {
     run_best_effort "Claude config" install_claude_config
     run_best_effort "Gemini config" install_gemini_config
     run_best_effort "OpenCode config" install_opencode_config
+    run_best_effort "Codex CLI config" install_codex_config
     return 0
 }
 
