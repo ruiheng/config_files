@@ -1,0 +1,41 @@
+#!/bin/sh
+# Devin SessionStart hook: publish the session id to tmux for agent-deck.
+#
+# Reads the hook payload JSON on stdin, extracts .session_id, and writes it
+# to AGENTDECK_TOOL_SESSION_ID in the environment of the tmux session that
+# owns this pane. agent-deck polls that variable via
+# `tmux show-environment -t <session>` and persists it to
+# tool_data.generic_session_id, so restarts and reboots can rebuild
+# `devin --resume <id>` without re-picking a conversation.
+#
+# Silent no-op when the id is missing, tmux is absent, or no owning tmux
+# session can be found.
+
+session_id=$(jq -r '.session_id // empty' 2>/dev/null || true)
+[ -n "$session_id" ] || exit 0
+command -v tmux >/dev/null 2>&1 || exit 0
+
+# Fast path: processes spawned inside a tmux pane inherit $TMUX, and a bare
+# set-environment resolves to the owning session.
+if [ -n "${TMUX:-}" ]; then
+  tmux set-environment AGENTDECK_TOOL_SESSION_ID "$session_id" >/dev/null 2>&1 || true
+  exit 0
+fi
+
+# Slow path: $TMUX was stripped from our environment. Walk the process tree
+# until an ancestor pid matches a pane_pid, then target that session.
+panes=$(tmux list-panes -a -F '#{pane_pid} #{session_name}' 2>/dev/null) || exit 0
+pid=$$
+depth=0
+while [ "$depth" -lt 20 ]; do
+  case "$pid" in '' | *[!0-9]*) break ;; esac
+  [ "$pid" -le 1 ] && break
+  sess=$(printf '%s\n' "$panes" | awk -v p="$pid" '$1 == p { print $2; exit }')
+  if [ -n "$sess" ]; then
+    tmux set-environment -t "$sess" AGENTDECK_TOOL_SESSION_ID "$session_id" >/dev/null 2>&1 || true
+    exit 0
+  fi
+  pid=$(ps -o ppid= -p "$pid" 2>/dev/null | tr -d ' ')
+  depth=$((depth + 1))
+done
+exit 0

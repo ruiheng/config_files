@@ -63,7 +63,7 @@ Options:
 ```
 
 `--only` can be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`,
-`tools`, or `all`. Partial selections skip unrelated tool/CLI bootstrap, OS
+`tools`, `devin`, or `all`. Partial selections skip unrelated tool/CLI bootstrap, OS
 setup, and Neovim checks. Selections containing `home` or `xdg` initialize their
 required Git submodules before copying. If initialization fails, only the
 submodule-backed TPM and Neovim configs are skipped; independent selected items
@@ -106,7 +106,7 @@ repository. The migrator does not scan arbitrary projects, and the legacy
 Waypost state directory is retained.
 
 `--skip` can also be repeated and accepts `home`, `xdg`, `bin`, `ai`, `serena`,
-or `tools`. It keeps other full-install tool/CLI bootstrap while omitting those
+`tools`, or `devin`. It keeps other full-install tool/CLI bootstrap while omitting those
 sections. It cannot be combined with `--only`.
 
 The `tools` section installs `fd`, [`mq`](https://mqlang.org), `yq`, and
@@ -114,6 +114,16 @@ The `tools` section installs `fd`, [`mq`](https://mqlang.org), `yq`, and
 installed only when usable Node.js and npm commands already exist; otherwise it
 is skipped. Debian/Ubuntu installs the `fd-find` package and creates a
 `~/.local/bin/fd` compatibility link.
+
+The `devin` section installs the Devin CLI from its official installer,
+`~/.local/bin/devin-agentdeck-session-id`, a `SessionStart` hook entry merged
+into `$XDG_CONFIG_HOME/devin/config.json` (or `$HOME/.config/devin`), and a
+`[tools.devin]` block merged into the agent-deck `config.toml`
+(`$XDG_CONFIG_HOME/agent-deck` or legacy `$HOME/.agent-deck`). The hook
+publishes the Devin session id to the owning tmux session as
+`AGENTDECK_TOOL_SESSION_ID`, which agent-deck persists so session restarts and
+reboots resume via `devin --resume <id>`. Both merges are idempotent; existing
+entries are left untouched.
 
 `install.sh` also checks required CLI tools before installing configs and
 installs missing ones through the detected package manager when supported.
@@ -235,6 +245,14 @@ The i3, niri, sway, waybar, and systemd paths are Linux-only. `install.sh` repor
 |--------|--------|-------------|
 | `ai-agent/AGENTS.md` | `~/.codex/AGENTS.md` | Codex CLI main config |
 | `ai-agent/modules/` | `~/.codex/modules/` | Shared instruction modules |
+
+### Devin / Agent Deck Integration
+
+| Source | Target | Description |
+|--------|--------|-------------|
+| `scripts/devin-agentdeck-session-id` | `~/.local/bin/devin-agentdeck-session-id` | Devin SessionStart hook; publishes session id to tmux env for agent-deck resume |
+| *(merged)* | `~/.config/devin/config.json` | Adds a `SessionStart` hook entry running the script above |
+| *(merged)* | `~/.config/agent-deck/config.toml` or `~/.agent-deck/config.toml` | Adds the `[tools.devin]` entry (`command`, `icon`, `busy_patterns`, `resume_flag`) |
 
 ### Other Special Configurations
 

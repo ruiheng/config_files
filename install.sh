@@ -70,6 +70,7 @@ ZSH_AUTOCOMPLETE_REPO="https://github.com/marlonrichert/zsh-autocomplete.git"
 CLAUDE_CODE_INSTALL_URL="https://claude.ai/install.sh"
 ANTIGRAVITY_INSTALL_URL="https://antigravity.google/cli/install.sh"
 ANTIGRAVITY_INSTALL_SHA256="ee1ea43ce4e9e56356c4ab6dad907ef357ae4bdfcaadb682735909fb57c9c640"
+DEVIN_INSTALL_URL="https://cli.devin.ai/install.sh"
 # Colors for output
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -97,7 +98,7 @@ normalize_install_component() {
 
 is_valid_install_component() {
     case "$1" in
-        all|home|xdg|bin|ai|serena|tools)
+        all|home|xdg|bin|ai|serena|tools|devin)
             return 0
             ;;
         *)
@@ -118,7 +119,7 @@ add_install_component() {
     component="$(normalize_install_component "$1")"
     if [[ -z "$component" ]] || ! is_valid_install_component "$component"; then
         echo "Unknown install component: $1"
-        echo "Valid components: all, home, xdg, bin, ai, serena, tools"
+        echo "Valid components: all, home, xdg, bin, ai, serena, tools, devin"
         exit 1
     fi
 
@@ -164,7 +165,7 @@ add_skipped_component() {
     if [[ -z "$component" ]] || ! is_valid_install_component "$component" \
         || [[ "$component" == "all" ]]; then
         echo "Unknown skip component: $1"
-        echo "Valid components to skip: home, xdg, bin, ai, serena, tools"
+        echo "Valid components to skip: home, xdg, bin, ai, serena, tools, devin"
         exit 1
     fi
 
@@ -348,9 +349,9 @@ Options:
   --force           Backup and replace existing files (be careful!)
   --interactive, -i Prompt when target exists (asks: skip/backup/replace/all)
   --only PARTS      Install only selected comma-separated sections (repeatable)
-                    Sections: home, xdg, bin, ai, serena, tools, all
+                    Sections: home, xdg, bin, ai, serena, tools, devin, all
   --skip PARTS      Skip selected comma-separated sections (repeatable)
-                    Sections: home, xdg, bin, ai, serena, tools
+                    Sections: home, xdg, bin, ai, serena, tools, devin
   --no-color        Disable colored output
   --help, -h        Show this help message
 
@@ -360,7 +361,9 @@ continue if that fails, skipping only their submodule-backed configs. "ai"
 installs $XDG_CONFIG_HOME/ai-agent (or $HOME/.config/ai-agent) and the shared
 agent instructions used by supported clients. Install skills and their runtime
 separately. "tools" installs fd, mq, yq, and codegraph; codegraph is skipped
-unless Node.js and npm are already available.
+unless Node.js and npm are already available. "devin" installs the Devin CLI,
+the agent-deck [tools.devin] entry, and the Devin SessionStart hook that
+publishes the session id to tmux for agent-deck resume.
 --skip keeps the full-install bootstrap but omits the named sections; it
 cannot be combined with --only.
 
@@ -3941,6 +3944,227 @@ install_tools_section() {
     return 0
 }
 
+install_devin_cli() {
+    install_remote_cli "Devin CLI" "devin" "$DEVIN_INSTALL_URL" ""
+}
+
+# ~/.config/agent-deck/config.toml is the XDG path; ~/.agent-deck/config.toml is
+# the legacy path agent-deck still honors when the XDG file is absent.
+agent_deck_config_path() {
+    local modern="${XDG_CONFIG_HOME:-$HOME/.config}/agent-deck/config.toml"
+    local legacy="$HOME/.agent-deck/config.toml"
+
+    if [[ -f "$modern" || ! -f "$legacy" ]]; then
+        printf '%s\n' "$modern"
+    else
+        printf '%s\n' "$legacy"
+    fi
+}
+
+install_agent_deck_devin_tool() {
+    local cfg
+    cfg="$(agent_deck_config_path)"
+
+    if ! command -v agent-deck &>/dev/null; then
+        log_warn "agent-deck is not on PATH; the [tools.devin] entry takes effect once it is installed"
+    fi
+
+    if [[ -f "$cfg" ]] \
+        && grep -qE '^[[:space:]]*\[tools[[:space:]]*\.[[:space:]]*devin[[:space:]]*\]' "$cfg"; then
+        log_ok "agent-deck already defines [tools.devin]: $cfg"
+        return 0
+    fi
+
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_dry "Would add [tools.devin] to: $cfg"
+        return 0
+    fi
+
+    ensure_parent_directory "$cfg" || return 1
+
+    local backup=""
+    if [[ -f "$cfg" ]]; then
+        backup="$cfg.backup.$(date +%Y%m%d_%H%M%S)"
+        if ! cp -p "$cfg" "$backup"; then
+            log_error "Failed to back up: $cfg"
+            return 1
+        fi
+        log_info "Backed up: $cfg -> $backup"
+        backed_up=$((backed_up + 1))
+    fi
+
+    # $() strips trailing newlines, so a non-empty result means the file ends
+    # mid-line and needs a newline before the table header.
+    if [[ -s "$cfg" && -n "$(tail -c 1 "$cfg")" ]]; then
+        printf '\n' >> "$cfg" || {
+            log_error "Failed to write: $cfg"
+            return 1
+        }
+    fi
+
+    if ! cat >> "$cfg" << 'EOF'
+
+[tools.devin]
+command = "devin"
+icon = "🧠"
+busy_patterns = ["esc twice to interrupt", "esc again to interrupt"]
+resume_flag = "--resume"
+EOF
+    then
+        log_error "Failed to append [tools.devin] to: $cfg"
+        return 1
+    fi
+
+    # The grep check above is a heuristic: a quoted-key [tools."devin"] slips
+    # through and the appended table then duplicates it. When a TOML parser is
+    # available, validate the merged file and roll back on failure.
+    if command -v python3 &>/dev/null \
+        && python3 -c 'import tomllib' &>/dev/null \
+        && ! python3 -c 'import tomllib, sys; tomllib.load(open(sys.argv[1], "rb"))' \
+            "$cfg" 2>/dev/null; then
+        log_error "Invalid TOML after adding [tools.devin]: $cfg"
+        if [[ -n "$backup" ]]; then
+            # cat-through restores content without replacing a symlinked cfg
+            # with a regular file.
+            if cat "$backup" > "$cfg" && rm -f "$backup"; then
+                log_info "Restored backup: $backup -> $cfg"
+            fi
+        else
+            rm -f "$cfg"
+        fi
+        return 1
+    fi
+
+    log_ok "Added [tools.devin] to: $cfg"
+    return 0
+}
+
+install_devin_session_hook_script() {
+    local hook_path="$HOME/.local/bin/devin-agentdeck-session-id"
+
+    if ! install_copy "scripts/devin-agentdeck-session-id" "$hook_path"; then
+        return 1
+    fi
+
+    if [[ $DRY_RUN -eq 0 && -f "$hook_path" && ! -x "$hook_path" ]]; then
+        if ! chmod +x "$hook_path"; then
+            log_error "Failed to mark executable: $hook_path"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+install_devin_session_hook_config() {
+    local config_dir="${XDG_CONFIG_HOME:-$HOME/.config}/devin"
+    local cfg="$config_dir/config.json"
+    local hook_path="$HOME/.local/bin/devin-agentdeck-session-id"
+    local hook_command="'$hook_path'"
+    local tmp
+
+    if ! command -v jq &>/dev/null; then
+        log_warn "Skipping Devin SessionStart hook; jq is unavailable"
+        skipped=$((skipped + 1))
+        return 0
+    fi
+
+    if [[ -f "$cfg" ]]; then
+        if ! jq empty "$cfg" >/dev/null 2>&1; then
+            log_error "Devin config is not valid JSON: $cfg"
+            return 1
+        fi
+        if jq -e '
+            [.hooks.SessionStart?[]? | .hooks?[]? | .command? // empty
+             | strings | select(contains("devin-agentdeck-session-id"))]
+            | length > 0
+        ' "$cfg" >/dev/null 2>&1; then
+            log_ok "Devin SessionStart hook already registered: $cfg"
+            return 0
+        fi
+    fi
+
+    if [[ $DRY_RUN -eq 1 ]]; then
+        log_dry "Would register Devin SessionStart hook in: $cfg"
+        return 0
+    fi
+
+    ensure_parent_directory "$cfg" || return 1
+
+    if [[ -f "$cfg" ]]; then
+        local backup="$cfg.backup.$(date +%Y%m%d_%H%M%S)"
+        if ! cp -p "$cfg" "$backup"; then
+            log_error "Failed to back up: $cfg"
+            return 1
+        fi
+        log_info "Backed up: $cfg -> $backup"
+        backed_up=$((backed_up + 1))
+    fi
+
+    tmp="$(mktemp "${TMPDIR:-/tmp}/devin-config.XXXXXX")" || {
+        log_error "Failed to create temporary file for: $cfg"
+        return 1
+    }
+
+    if [[ -f "$cfg" ]]; then
+        if ! jq --arg cmd "$hook_command" '
+            .hooks.SessionStart = ((.hooks.SessionStart? // []) + [{
+                matcher: "",
+                hooks: [{type: "command", command: $cmd, timeout: 5}]
+            }])
+        ' "$cfg" > "$tmp"; then
+            rm -f "$tmp"
+            log_error "Failed to merge SessionStart hook into: $cfg"
+            return 1
+        fi
+    else
+        if ! jq -n --arg cmd "$hook_command" '{
+            hooks: {SessionStart: [{
+                matcher: "",
+                hooks: [{type: "command", command: $cmd, timeout: 5}]
+            }]}
+        }' > "$tmp"; then
+            rm -f "$tmp"
+            log_error "Failed to build Devin config: $cfg"
+            return 1
+        fi
+    fi
+
+    # cat-through keeps the existing file's mode and writes through symlinks.
+    if ! cat "$tmp" > "$cfg"; then
+        rm -f "$tmp"
+        log_error "Failed to write Devin config: $cfg"
+        return 1
+    fi
+    rm -f "$tmp"
+
+    log_ok "Registered Devin SessionStart hook: $cfg"
+    return 0
+}
+
+install_devin_section() {
+    log_info "Installing Devin section..."
+
+    # Devin's Windows install is PowerShell-based and the tmux hook path is
+    # meaningless there; skip cleanly like the Linux-only bin helpers.
+    if [[ "$OS" == windows ]]; then
+        log_warn "Skipping Devin section on: $OS"
+        skipped=$((skipped + 1))
+        return 0
+    fi
+
+    run_best_effort "Required command: curl" ensure_required_command "curl"
+    run_best_effort "Required command: jq" ensure_required_command "jq"
+    run_best_effort "Devin CLI" install_devin_cli
+    if run_best_effort "Devin session-id hook script" install_devin_session_hook_script; then
+        run_best_effort "Devin SessionStart hook" install_devin_session_hook_config
+    else
+        log_warn "Skipping Devin SessionStart hook; the hook script is unavailable"
+        skipped=$((skipped + 1))
+    fi
+    run_best_effort "agent-deck devin tool" install_agent_deck_devin_tool
+    return 0
+}
+
 install_home_configs() {
     local config_submodules_ready="${1:-1}"
     local zsh_stack_ready="${2:-1}"
@@ -4247,6 +4471,10 @@ install_selected_components() {
 
     if component_is_selected "serena"; then
         run_best_effort "Serena config" install_serena_config
+    fi
+
+    if component_is_selected "devin"; then
+        run_best_effort "Devin section" install_devin_section
     fi
 
     return 0
@@ -4657,6 +4885,9 @@ main() {
     fi
     if component_is_selected "serena"; then
         run_best_effort "Serena config" install_serena_config
+    fi
+    if component_is_selected "devin"; then
+        run_best_effort "Devin section" install_devin_section
     fi
 
     # OS-specific handling
