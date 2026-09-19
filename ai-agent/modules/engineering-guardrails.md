@@ -164,6 +164,14 @@ Compatibility is a product decision and an environment decision, not an automati
 - review result
 - then run `git commit -m "msg"`
 
+## 13) Temporary File Discipline (MUST)
+
+Never use predictable temp paths (`/tmp/commit-message.txt`); parallel agents collide on them.
+
+1. Create temp files/dirs via `mktemp` / `mktemp -d` or a secure-temp API.
+2. Prefer no temp file when a direct mechanism exists (`git commit -m`, pipes, stdin).
+3. Clean up what you created.
+
 ## Default Output Order
 
 1. Root-cause analysis (hypotheses + evidence chain)
