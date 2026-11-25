@@ -64,6 +64,106 @@ function run(item, overrides = {}) {
   return { result, output: output.join("\n") };
 }
 
+test("migration retires legacy Windows adwf launchers", () => {
+  const item = fixture();
+  const launchers = new Map([
+    ["adwf", 'workflow_scripts="$ai_agent_root/skills/agent-deck-workflow/scripts"\n'],
+    ["adwf.cmd", 'pwsh -File "%SCRIPT_DIR%adwf.ps1" %*\n'],
+    ["adwf.ps1", '$WorkflowScripts = Join-Path $AiAgentRoot "skills\\agent-deck-workflow\\scripts"\n']
+  ]);
+  try {
+    const binDir = path.join(item.home, ".local", "bin");
+    fs.mkdirSync(binDir, { recursive: true });
+    for (const [name, content] of launchers) {
+      fs.writeFileSync(path.join(binDir, name), content);
+    }
+
+    const { output } = run(item);
+
+    for (const name of launchers.keys()) {
+      assert.equal(pathExists(path.join(binDir, name)), false);
+    }
+    assert.match(output, /retire legacy launcher/);
+    assert.doesNotThrow(() => checkMigrationComplete({
+      env: item.env,
+      repositoryRoot: item.repositoryRoot
+    }));
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
+test("migration retires a legacy CMD with a verified linked PS1 companion", () => {
+  const item = fixture();
+  const binDir = path.join(item.home, ".local", "bin");
+  const cmd = path.join(binDir, "adwf.cmd");
+  const ps1 = path.join(binDir, "adwf.ps1");
+  const source = path.join(item.repositoryRoot, "ai-agent", "bin", "adwf.ps1");
+  try {
+    fs.mkdirSync(source, { recursive: true });
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(cmd, 'pwsh -File "%SCRIPT_DIR%adwf.ps1" %*\n');
+    link(source, ps1, process.platform === "win32" ? "junction" : "dir");
+    fs.rmSync(source, { recursive: true, force: true });
+
+    run(item);
+
+    assert.equal(pathExists(cmd), false);
+    assert.equal(pathExists(ps1), false);
+    assert.doesNotThrow(() => checkMigrationComplete({
+      env: item.env,
+      repositoryRoot: item.repositoryRoot
+    }));
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
+test("migration preserves externally managed Windows adwf launchers", () => {
+  const item = fixture();
+  const binDir = path.join(item.home, ".local", "bin");
+  const cmd = path.join(binDir, "adwf.cmd");
+  const ps1 = path.join(binDir, "adwf.ps1");
+  try {
+    fs.mkdirSync(binDir, { recursive: true });
+    fs.writeFileSync(cmd, 'pwsh -File "%SCRIPT_DIR%adwf.ps1" %*\n');
+    fs.writeFileSync(ps1, '$AgentgearRoot = Split-Path -Parent $PSCommandPath\n');
+
+    run(item);
+
+    assert.equal(pathExists(cmd), true);
+    assert.equal(pathExists(ps1), true);
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
+test("migration retires deprecated check-agent-mail links", () => {
+  const item = fixture();
+  const source = path.join(
+    item.repositoryRoot,
+    "ai-agent",
+    "skills",
+    "check-agent-mail"
+  );
+  const installed = path.join(item.home, ".codex", "skills", "check-agent-mail");
+  try {
+    fs.mkdirSync(source, { recursive: true });
+    link(source, installed, process.platform === "win32" ? "junction" : "dir");
+    fs.rmSync(source, { recursive: true, force: true });
+
+    run(item);
+
+    assert.equal(pathExists(installed), false);
+    assert.doesNotThrow(() => checkMigrationComplete({
+      env: item.env,
+      repositoryRoot: item.repositoryRoot
+    }));
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
 test("migration replaces verified links and preserves policy and profile state", t => {
   if (process.platform === "win32") return t.skip("POSIX legacy links only");
   const item = fixture();

@@ -20,32 +20,23 @@ cd ~/config_files
 
 ### Windows
 
-```cmd
-:: Clone the repository
-git clone <your-repo-url> %USERPROFILE%\config_files
-cd %USERPROFILE%\config_files
-
-:: Preview changes without applying
-install.bat --dry-run
-
-:: Execute installation (creates symbolic links)
-install.bat
+```powershell
+git clone <your-repo-url> $HOME\config_files
+Set-Location $HOME\config_files
+.\install.ps1 -DryRun
+.\install.ps1
 ```
 
-**Note for Windows**: Creating symbolic links requires either:
-- Running as Administrator, OR
-- Enabling Developer Mode in Windows Settings (Windows 10 version 1703+)
-
-To enable Developer Mode: Settings → Update & Security → For developers → Developer Mode
+See [WINDOWS.md](./WINDOWS.md) for migration and platform details.
 
 ## Installation Scripts
 
-Two scripts are provided for different platforms:
+Two installers are provided for different platforms:
 
 - **`install.sh`** - For Linux, macOS, and WSL (Bash)
-- **`install.bat`** - For Windows (Command Prompt)
+- **`install.ps1`** - For Windows (PowerShell)
 
-`install.sh` copies ordinary configuration files so installed configs do not depend on the repository location. Shared agent instructions and modules are copied to `~/.local/share/config_files/ai-agent` and linked from there when multiple agents need the same files. `install.bat` continues to use its Windows-specific link behavior.
+`install.sh` copies ordinary configuration files so installed configs do not depend on the repository location. Shared agent instructions and modules are copied to `~/.local/share/config_files/ai-agent` and linked from there when multiple agents need the same files. `install.ps1` keeps its Windows-specific link behavior.
 
 ### Linux/macOS/WSL (install.sh)
 
@@ -80,15 +71,15 @@ independently using the method appropriate for that environment. Run the
 Config Files-owned JavaScript migrator before updating this snapshot:
 
 ```bash
-node /home/ruiheng/config_files/scripts/migrate-ai-workflow-to-agentgear.mjs --dry-run
-node /home/ruiheng/config_files/scripts/migrate-ai-workflow-to-agentgear.mjs
+node scripts/migrate-ai-workflow-to-agentgear.mjs --dry-run
+node scripts/migrate-ai-workflow-to-agentgear.mjs
 ```
 
 The migrator preflights every recognized legacy link, retires only Config
 Files-owned artifacts, and rolls back if a local migration operation fails. It
 never installs, updates, checks, or invokes Agentgear. It also materializes
 known Codex and Gemini policy links before their old sources are removed. Do not run
-`/home/ruiheng/config_files/install.sh --only ai` until the migration succeeds.
+`./install.sh --only ai` or `install.ps1` until the migration succeeds.
 The installer enforces this ordering before any AI config or snapshot update.
 Local or unsupported skills are never retired automatically; relocate them to
 a user-owned skill directory before retrying the migration.
@@ -138,17 +129,19 @@ toolchain and libclang before building from source.
 
 For copied paths, including the stable shared agent assets under `~/.local/share/config_files/ai-agent`, the installer keeps the previous source snapshot under `~/.local/state/config_files/managed-copies`. Updates use that snapshot to remove files deleted from the repository, preserve target-only files and local-only modifications, restore missing managed files, and three-way merge concurrent text changes. Overlapping edits and incompatible type or mode changes are reported; `--force` backs up the target before applying the repository version.
 
-### Windows (install.bat)
+### Windows (install.ps1)
 
-```cmd
-install.bat [OPTIONS]
+```powershell
+.\install.ps1 [-DryRun] [-Force] [-Interactive]
 
 Options:
-  --dry-run         Preview changes without applying
-  --force           Backup and replace existing files
-  --interactive, -i Prompt when target exists
-  --help, -h, /?    Show help message
+  -DryRun      Preview changes without applying
+  -Force       Backup and replace existing files
+  -Interactive Prompt when target exists
 ```
+
+The legacy `-BinDir` parameter remains accepted but is ignored. Workflow
+runtime is managed outside this repository.
 
 ### Examples
 
@@ -295,21 +288,13 @@ The scripts automatically detect the OS and apply appropriate configurations:
 - **Linux**: Full support for all configurations (via `install.sh`)
 - **macOS**: Cross-platform shell, editor, and agent configs; Linux desktop and systemd paths are skipped (via `install.sh`)
 - **WSL**: Cross-platform shell, editor, and agent configs; Linux desktop and systemd paths are skipped (via `install.sh`)
-- **Windows**: Limited support - mainly Neovim and Git configs (via `install.bat`)
+- **Windows**: Git, Neovim, and shared AI instructions (via `install.ps1`)
 
 ## Windows Notes
 
-1. **Symbolic Links Require Elevation**: On Windows, creating symbolic links requires either:
-   - Running Command Prompt/PowerShell as Administrator
-   - Enabling Developer Mode in Windows Settings (Windows 10 version 1703+)
-
-2. **Limited Configurations**: The Windows batch script only installs:
-   - Neovim configuration
-   - Git configuration (Windows version)
-
-   Most other configurations (i3, sway, niri, tmux, etc.) are Unix-specific and not applicable to Windows.
-
-3. **Neovim on Windows**: Neovim config is linked to `%LOCALAPPDATA%\nvim` (usually `C:\Users\<username>\AppData\Local\nvim`)
+The PowerShell installer prefers symbolic links and falls back to junctions or
+hardlinks. It also enforces the workflow-extraction migration before updating
+AI config. See [WINDOWS.md](./WINDOWS.md).
 
 ## Notes
 
@@ -336,16 +321,6 @@ Keep shared defaults in the repository and put machine-specific values in local 
 2. **Backup**: When using `--force` or choosing backup in interactive mode, original files are backed up as `<filename>.backup.<timestamp>`
 
 3. **Stable Install Paths**: Ordinary configs are copied to their runtime locations. Necessary shared-agent symlinks point to `~/.local/share/config_files`, not to the repository checkout.
-
-### Windows-Specific Notes
-
-1. **Symbolic Links Require Elevation**: Creating symlinks on Windows requires either:
-   - Running as Administrator, OR
-   - Developer Mode enabled in Windows Settings
-
-2. **Limited Config Support**: The Windows script only installs Neovim and Git configs. Most other tools (i3, sway, tmux, etc.) are Unix-specific.
-
-3. **Neovim Location**: On Windows, Neovim config goes to `%LOCALAPPDATA%\nvim` (e.g., `C:\Users\<username>\AppData\Local\nvim`)
 
 ## Manual Management
 

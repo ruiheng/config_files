@@ -24,6 +24,26 @@ const LEGACY_HELPERS = [
   {
     name: "adwf-send-and-wake",
     relativePath: "skills/agent-deck-workflow/scripts/adwf-send-and-wake.sh"
+  },
+  {
+    name: "adwf",
+    relativePath: "bin/adwf",
+    contentPattern: /skills[\\/]+agent-deck-workflow[\\/]+scripts/
+  },
+  {
+    name: "adwf.cmd",
+    relativePath: "bin/adwf.cmd",
+    contentPattern: /adwf\.ps1/i,
+    companion: {
+      name: "adwf.ps1",
+      relativePath: "bin/adwf.ps1",
+      contentPattern: /skills[\\/]+agent-deck-workflow[\\/]+scripts/
+    }
+  },
+  {
+    name: "adwf.ps1",
+    relativePath: "bin/adwf.ps1",
+    contentPattern: /skills[\\/]+agent-deck-workflow[\\/]+scripts/
   }
 ];
 
@@ -34,6 +54,7 @@ const RETIRED_CONFIG_FILES_SKILLS = new Set([
   "agent-deck-workflow",
   "browser-test",
   "browser-test-request",
+  "check-agent-mail",
   "check-waypost-messages",
   "code-health-review",
   "commit-staged",
@@ -317,19 +338,48 @@ function scanLegacySkillRoot(plan, paths, root) {
   }
 }
 
-function scanLegacyHelpers(plan, paths) {
-  for (const helper of LEGACY_HELPERS) {
-    const filePath = path.join(paths.home, ".local", "bin", helper.name);
-    const source = matchingLinkSource(filePath, sourceCandidates(paths, helper.relativePath));
-    if (!source) {
-      blockUnverifiedCheckout(plan, filePath, ["skills"]);
-      continue;
-    }
+function matchLegacyHelper(paths, filePath, helper) {
+  const source = matchingLinkSource(filePath, sourceCandidates(paths, helper.relativePath));
+  if (source) return { type: "link", source };
+
+  const info = regularFileInfo(filePath);
+  if (info && helper.contentPattern?.test(fs.readFileSync(filePath, "utf8"))) {
+    return { type: "file" };
+  }
+  return null;
+}
+
+function addLegacyHelperAction(plan, paths, filePath, helper, match) {
+  if (match.type === "link") {
     addLegacyLinkAction(plan, paths, {
       filePath,
       relativePath: helper.relativePath,
-      source
+      source: match.source
     });
+  } else {
+    addAction(plan, { type: "remove-file", filePath });
+  }
+}
+
+function scanLegacyHelpers(plan, paths) {
+  for (const helper of LEGACY_HELPERS) {
+    const filePath = path.join(paths.home, ".local", "bin", helper.name);
+    const match = matchLegacyHelper(paths, filePath, helper);
+    if (match?.type === "file" && helper.companion) {
+      const companionPath = path.join(paths.home, ".local", "bin", helper.companion.name);
+      const companionMatch = matchLegacyHelper(paths, companionPath, helper.companion);
+      if (!companionMatch) {
+        blockUnverifiedCheckout(plan, filePath, ["skills", "bin"]);
+        continue;
+      }
+    }
+
+    if (match) {
+      addLegacyHelperAction(plan, paths, filePath, helper, match);
+      continue;
+    }
+
+    blockUnverifiedCheckout(plan, filePath, ["skills", "bin"]);
   }
 }
 
@@ -555,7 +605,9 @@ function printPlan(plan, print) {
   for (const action of plan.actions) {
     const verb = action.type === "materialize-policy"
       ? "materialize legacy policy"
-      : "retire legacy link";
+      : action.type === "remove-file"
+        ? "retire legacy launcher"
+        : "retire legacy link";
     print(`${verb}: ${action.filePath}`);
   }
   if (plan.profile) {
@@ -646,7 +698,7 @@ export function parseOptions(argumentsList) {
 export const usage = `Retire Config Files-owned legacy AI workflow artifacts.
 
 Usage:
-  node /home/ruiheng/config_files/scripts/migrate-ai-workflow-to-agentgear.mjs [--dry-run | --check]
+  node scripts/migrate-ai-workflow-to-agentgear.mjs [--dry-run | --check]
 
 The migration preflights every recognized link before changing anything.
 It never installs, updates, or invokes Agentgear.
