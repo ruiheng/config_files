@@ -54,6 +54,7 @@ const RETIRED_CONFIG_FILES_SKILLS = new Set([
   "agent-deck-workflow",
   "browser-test",
   "browser-test-request",
+  "check-agent-mail",
   "check-waypost-messages",
   "code-health-review",
   "commit-staged",

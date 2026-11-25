@@ -138,6 +138,32 @@ test("migration preserves externally managed Windows adwf launchers", () => {
   }
 });
 
+test("migration retires deprecated check-agent-mail links", () => {
+  const item = fixture();
+  const source = path.join(
+    item.repositoryRoot,
+    "ai-agent",
+    "skills",
+    "check-agent-mail"
+  );
+  const installed = path.join(item.home, ".codex", "skills", "check-agent-mail");
+  try {
+    fs.mkdirSync(source, { recursive: true });
+    link(source, installed, process.platform === "win32" ? "junction" : "dir");
+    fs.rmSync(source, { recursive: true, force: true });
+
+    run(item);
+
+    assert.equal(pathExists(installed), false);
+    assert.doesNotThrow(() => checkMigrationComplete({
+      env: item.env,
+      repositoryRoot: item.repositoryRoot
+    }));
+  } finally {
+    fs.rmSync(item.temporary, { recursive: true, force: true });
+  }
+});
+
 test("migration replaces verified links and preserves policy and profile state", t => {
   if (process.platform === "win32") return t.skip("POSIX legacy links only");
   const item = fixture();
